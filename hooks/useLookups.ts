@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { supabase } from '@/lib/supabase';
 
 export interface Usuario {
@@ -8,63 +8,57 @@ export interface Usuario {
   orden: number;
 }
 
-interface LookupData {
+interface Lookups {
   categoriasRecetas: string[];
   usuarios: Usuario[];
-  usuarioColors: Record<string, string>;
-  loading: boolean;
 }
 
-// Module-level cache so we don't refetch on every mount
-let cache: {
-  categoriasRecetas: string[];
-  usuarios: Usuario[];
-} | null = null;
+// Caché a nivel de módulo: una sola petición compartida por todos los componentes
+let cache: Lookups | null = null;
+let peticion: Promise<Lookups | null> | null = null;
 
-export function useLookups(): LookupData {
-  const [categoriasRecetas, setCategoriasRecetas] = useState<string[]>(
-    cache?.categoriasRecetas ?? []
-  );
-  const [usuarios, setUsuarios] = useState<Usuario[]>(
-    cache?.usuarios ?? []
-  );
-  const [loading, setLoading] = useState(!cache);
+function cargarLookups() {
+  peticion ??= Promise.all([
+    supabase.from('categorias_recetas').select('nombre').order('orden', { ascending: true }),
+    supabase.from('usuarios').select('*').order('orden', { ascending: true }),
+  ]).then(([r1, r2]) => {
+    if (r1.error || r2.error) {
+      // Sin caché: el siguiente componente que monte lo reintenta
+      peticion = null;
+      return null;
+    }
+    cache = {
+      categoriasRecetas: r1.data.map((r) => r.nombre),
+      usuarios: r2.data as Usuario[],
+    };
+    return cache;
+  });
+  return peticion;
+}
+
+export function useLookups() {
+  const [datos, setDatos] = useState(cache);
 
   useEffect(() => {
-    async function fetch() {
-      const [r1, r2] = await Promise.all([
-        supabase
-          .from('categorias_recetas')
-          .select('nombre')
-          .order('orden', { ascending: true }),
-        supabase
-          .from('usuarios')
-          .select('*')
-          .order('orden', { ascending: true }),
-      ]);
+    if (datos) return;
+    let montado = true;
+    cargarLookups().then((d) => {
+      if (montado && d) setDatos(d);
+    });
+    return () => {
+      montado = false;
+    };
+  }, [datos]);
 
-      const cr = r1.data?.map((r) => r.nombre) ?? [];
-      const us = (r2.data as Usuario[]) ?? [];
-
-      cache = { categoriasRecetas: cr, usuarios: us };
-
-      setCategoriasRecetas(cr);
-      setUsuarios(us);
-      setLoading(false);
-    }
-
-    fetch();
-  }, []);
-
-  const usuarioColors: Record<string, string> = {};
-  for (const u of usuarios) {
-    usuarioColors[u.nombre] = u.color;
-  }
+  const usuarioColors = useMemo(() => {
+    const mapa: Record<string, string> = {};
+    for (const u of datos?.usuarios ?? []) mapa[u.nombre] = u.color;
+    return mapa;
+  }, [datos]);
 
   return {
-    categoriasRecetas,
-    usuarios,
+    categoriasRecetas: datos?.categoriasRecetas ?? [],
+    usuarios: datos?.usuarios ?? [],
     usuarioColors,
-    loading,
   };
 }

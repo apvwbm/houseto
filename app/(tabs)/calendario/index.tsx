@@ -11,7 +11,8 @@ import { useState, useEffect, useCallback } from 'react';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Plus } from 'lucide-react-native';
 import { supabase } from '@/lib/supabase';
-import { Evento, MESES } from '@/lib/types';
+import { Evento, MESES, DIAS_SEMANA } from '@/lib/types';
+import { fechaISO } from '@/lib/utils';
 import { colors, fontSize, spacing } from '@/lib/theme';
 import { MonthCalendar } from '@/components/calendario/MonthCalendar';
 import { EventCard } from '@/components/calendario/EventCard';
@@ -19,31 +20,30 @@ import { EventModal } from '@/components/calendario/EventModal';
 
 export default function CalendarioScreen() {
   const today = new Date();
+  const todayStr = fechaISO(today);
   const [year, setYear] = useState(today.getFullYear());
   const [month, setMonth] = useState(today.getMonth());
-  const [selectedDate, setSelectedDate] = useState<string>(
-    `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`
-  );
+  const [selectedDate, setSelectedDate] = useState(todayStr);
   const [eventos, setEventos] = useState<Evento[]>([]);
   const [loading, setLoading] = useState(true);
   const [modalVisible, setModalVisible] = useState(false);
   const [editingEvento, setEditingEvento] = useState<Evento | null>(null);
 
-  const fetchEventos = useCallback(async () => {
-    setLoading(true);
-    const firstDay = `${year}-${String(month + 1).padStart(2, '0')}-01`;
-    const lastDay = new Date(year, month + 1, 0);
-    const lastDayStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(lastDay.getDate()).padStart(2, '0')}`;
+  const fetchEventos = useCallback(() => {
+    const firstDay = fechaISO(new Date(year, month, 1));
+    const lastDay = fechaISO(new Date(year, month + 1, 0));
 
-    const { data, error } = await supabase
+    // Primero los de todo el día, luego por hora
+    return supabase
       .from('eventos')
       .select('*')
-      .lte('fecha_inicio', lastDayStr)
+      .lte('fecha_inicio', lastDay)
       .gte('fecha_fin', firstDay)
-      .order('hora_inicio', { ascending: true });
-
-    if (!error && data) setEventos(data);
-    setLoading(false);
+      .order('hora_inicio', { ascending: true, nullsFirst: true })
+      .then(({ data, error }) => {
+        if (!error && data) setEventos(data);
+        setLoading(false);
+      });
   }, [year, month]);
 
   useEffect(() => {
@@ -60,32 +60,40 @@ export default function CalendarioScreen() {
     return () => { supabase.removeChannel(channel); };
   }, [fetchEventos]);
 
-  function prevMonth() {
-    if (month === 0) { setMonth(11); setYear((y) => y - 1); }
-    else setMonth((m) => m - 1);
+  // Al cambiar de mes se selecciona hoy (si es el mes actual) o el día 1
+  function irAMes(y: number, m: number) {
+    const d = new Date(y, m, 1);
+    if (d.getFullYear() !== year || d.getMonth() !== month) setLoading(true);
+    setYear(d.getFullYear());
+    setMonth(d.getMonth());
+    const esMesActual = d.getFullYear() === today.getFullYear() && d.getMonth() === today.getMonth();
+    setSelectedDate(esMesActual ? todayStr : fechaISO(d));
   }
 
-  function nextMonth() {
-    if (month === 11) { setMonth(0); setYear((y) => y + 1); }
-    else setMonth((m) => m + 1);
-  }
+  const prevMonth = () => irAMes(year, month - 1);
+  const nextMonth = () => irAMes(year, month + 1);
+  const irAHoy = () => irAMes(today.getFullYear(), today.getMonth());
 
   const selectedEvents = eventos.filter(
     (e) => selectedDate >= e.fecha_inicio && selectedDate <= e.fecha_fin
   );
 
+  // Lanzan si Supabase falla, para que el modal muestre el error y no se cierre
   async function handleSave(data: Omit<Evento, 'id' | 'created_at' | 'updated_at'>) {
-    if (editingEvento) {
-      await supabase.from('eventos').update({ ...data, updated_at: new Date().toISOString() }).eq('id', editingEvento.id);
-    } else {
-      await supabase.from('eventos').insert(data);
-    }
+    const { error } = editingEvento
+      ? await supabase
+          .from('eventos')
+          .update({ ...data, updated_at: new Date().toISOString() })
+          .eq('id', editingEvento.id)
+      : await supabase.from('eventos').insert(data);
+    if (error) throw error;
     await fetchEventos();
   }
 
   async function handleDelete() {
     if (!editingEvento) return;
-    await supabase.from('eventos').delete().eq('id', editingEvento.id);
+    const { error } = await supabase.from('eventos').delete().eq('id', editingEvento.id);
+    if (error) throw error;
     await fetchEventos();
   }
 
@@ -106,7 +114,8 @@ export default function CalendarioScreen() {
         text: 'Borrar',
         style: 'destructive',
         onPress: async () => {
-          await supabase.from('eventos').delete().eq('id', ev.id);
+          const { error } = await supabase.from('eventos').delete().eq('id', ev.id);
+          if (error) Alert.alert('Error', 'No se pudo borrar el evento.');
           await fetchEventos();
         },
       },
@@ -114,18 +123,26 @@ export default function CalendarioScreen() {
   }
 
   function formatSelectedDate() {
-    if (!selectedDate) return '';
-    const [y, m, d] = selectedDate.split('-');
-    return `${parseInt(d)} de ${MESES[parseInt(m) - 1]} de ${y}`;
+    const [y, m, d] = selectedDate.split('-').map(Number);
+    const dia = DIAS_SEMANA[new Date(y, m - 1, d).getDay()];
+    const prefijo = selectedDate === todayStr ? 'Hoy, ' : '';
+    return `${prefijo}${dia} ${d} de ${MESES[m - 1].toLowerCase()}`;
   }
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top']}>
       <View style={styles.topBar}>
         <Text style={styles.title}>Calendario</Text>
-        <TouchableOpacity style={styles.addBtn} onPress={openNew} activeOpacity={0.8}>
-          <Plus size={22} color="#fff" strokeWidth={2.5} />
-        </TouchableOpacity>
+        <View style={styles.topBarActions}>
+          {selectedDate !== todayStr && (
+            <TouchableOpacity style={styles.hoyBtn} onPress={irAHoy} activeOpacity={0.8}>
+              <Text style={styles.hoyBtnText}>Hoy</Text>
+            </TouchableOpacity>
+          )}
+          <TouchableOpacity style={styles.addBtn} onPress={openNew} activeOpacity={0.8}>
+            <Plus size={22} color="#fff" strokeWidth={2.5} />
+          </TouchableOpacity>
+        </View>
       </View>
 
       <ScrollView style={styles.scroll} showsVerticalScrollIndicator={false}>
@@ -187,6 +204,23 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingHorizontal: spacing.xl,
     paddingVertical: spacing.md,
+  },
+  topBarActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  hoyBtn: {
+    height: 36,
+    paddingHorizontal: spacing.md,
+    borderRadius: 18,
+    justifyContent: 'center',
+    backgroundColor: colors.primaryLight,
+  },
+  hoyBtnText: {
+    fontFamily: 'Nunito-Bold',
+    fontSize: fontSize.sm,
+    color: colors.primary,
   },
   title: {
     fontFamily: 'Nunito-ExtraBold',

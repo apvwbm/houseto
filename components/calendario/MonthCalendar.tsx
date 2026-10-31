@@ -1,6 +1,7 @@
 import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
 import { ChevronLeft, ChevronRight } from 'lucide-react-native';
 import { Evento, MESES, DIAS_SEMANA_CORTO } from '@/lib/types';
+import { fechaISO } from '@/lib/utils';
 import { useLookups } from '@/hooks/useLookups';
 import { colors, fontSize, spacing } from '@/lib/theme';
 
@@ -23,7 +24,7 @@ export function MonthCalendar({
   onPrevMonth,
   onNextMonth,
 }: MonthCalendarProps) {
-  const { usuarioColors } = useLookups();
+  const { usuarios, usuarioColors } = useLookups();
   const firstDay = new Date(year, month, 1);
   const lastDay = new Date(year, month + 1, 0);
   const daysInMonth = lastDay.getDate();
@@ -31,32 +32,28 @@ export function MonthCalendar({
   let startWeekday = firstDay.getDay();
   startWeekday = startWeekday === 0 ? 6 : startWeekday - 1;
 
-  const eventsByDate: Record<string, Evento[]> = {};
-  eventos.forEach((ev) => {
-    // For multi-day events, add a dot for each day in the range
-    const start = ev.fecha_inicio;
-    const end = ev.fecha_fin;
-    let current = start;
-    while (current <= end) {
-      if (!eventsByDate[current]) eventsByDate[current] = [];
-      eventsByDate[current].push(ev);
-      // Increment day
-      const d = new Date(current + 'T00:00:00');
-      d.setDate(d.getDate() + 1);
-      current = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  function formatDate(day: number) {
+    return fechaISO(new Date(year, month, day));
+  }
+
+  // Personas con algo ese día (un punto por persona, no por evento)
+  const personasPorDia: Record<string, Set<string>> = {};
+  for (let d = 1; d <= daysInMonth; d++) {
+    const dateStr = formatDate(d);
+    for (const ev of eventos) {
+      if (dateStr < ev.fecha_inicio || dateStr > ev.fecha_fin) continue;
+      personasPorDia[dateStr] ??= new Set();
+      ev.quien.forEach((q) => personasPorDia[dateStr].add(q));
     }
-  });
+  }
+  // Orden estable de los puntos: el de la tabla usuarios
+  const ordenUsuarios = usuarios.map((u) => u.nombre);
 
   const cells: (number | null)[] = [];
   for (let i = 0; i < startWeekday; i++) cells.push(null);
   for (let d = 1; d <= daysInMonth; d++) cells.push(d);
 
-  const today = new Date();
-  const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-
-  function formatDate(day: number) {
-    return `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-  }
+  const todayStr = fechaISO(new Date());
 
   const rows: (number | null)[][] = [];
   for (let i = 0; i < cells.length; i += 7) {
@@ -95,7 +92,10 @@ export function MonthCalendar({
             const dateStr = formatDate(day);
             const isToday = dateStr === todayStr;
             const isSelected = dateStr === selectedDate;
-            const dayEvents = eventsByDate[dateStr] || [];
+            const personas = personasPorDia[dateStr];
+            const dots = personas
+              ? [...personas].sort((a, b) => ordenUsuarios.indexOf(a) - ordenUsuarios.indexOf(b))
+              : [];
 
             return (
               <TouchableOpacity
@@ -117,14 +117,15 @@ export function MonthCalendar({
                 >
                   {day}
                 </Text>
-                {dayEvents.length > 0 && (
+                {dots.length > 0 && (
                   <View style={styles.dotRow}>
-                    {dayEvents.slice(0, 3).map((ev, idx) => (
+                    {dots.slice(0, 4).map((q) => (
                       <View
-                        key={idx}
+                        key={q}
                         style={[
                           styles.dot,
-                          { backgroundColor: usuarioColors[ev.quien] || colors.textSecondary },
+                          isSelected && styles.dotSelected,
+                          { backgroundColor: usuarioColors[q] || colors.textSecondary },
                         ]}
                       />
                     ))}
@@ -215,8 +216,13 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   dot: {
-    width: 5,
-    height: 5,
+    width: 6,
+    height: 6,
     borderRadius: 3,
+  },
+  // Sobre el fondo granate del día seleccionado los puntos necesitan borde
+  dotSelected: {
+    borderWidth: 1,
+    borderColor: '#fff',
   },
 });

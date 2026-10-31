@@ -9,8 +9,8 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/React_Native-0.81-61DAFB?logo=react&logoColor=white" alt="React Native" />
-  <img src="https://img.shields.io/badge/Expo_SDK-54-000020?logo=expo&logoColor=white" alt="Expo" />
+  <img src="https://img.shields.io/badge/React_Native-0.88-61DAFB?logo=react&logoColor=white" alt="React Native" />
+  <img src="https://img.shields.io/badge/Expo_SDK-58-000020?logo=expo&logoColor=white" alt="Expo" />
   <img src="https://img.shields.io/badge/TypeScript-strict-3178C6?logo=typescript&logoColor=white" alt="TypeScript" />
   <img src="https://img.shields.io/badge/Supabase-Realtime-3FCF8E?logo=supabase&logoColor=white" alt="Supabase" />
   <img src="https://img.shields.io/badge/Licencia-MIT-green" alt="License" />
@@ -24,9 +24,9 @@ Houseto es una app familiar para Android que permite gestionar el **calendario**
 
 | Módulo | Descripción |
 |---|---|
-| **Calendario** | Vista mensual con eventos por miembro de la familia, rangos de fechas y franjas horarias |
-| **Recetas** | Catálogo por categorías con fotos, vídeos, número de comensales y búsqueda |
-| **Lista de la compra** | Items reordenables con drag & drop, marcar como comprado y acciones globales |
+| **Calendario** | Vista mensual con eventos de uno o varios miembros de la familia, rangos de fechas y franjas horarias |
+| **Recetas** | Catálogo por categorías con fotos, vídeos, número de comensales y búsqueda por nombre o ingrediente |
+| **Lista de la compra** | Items reordenables con drag & drop, marcar como comprado, deshacer e historial de los últimos 8 días (tocando el título) |
 
 Toda la información se sincroniza automáticamente entre dispositivos mediante **Supabase Realtime**.
 
@@ -34,13 +34,13 @@ Toda la información se sincroniza automáticamente entre dispositivos mediante 
 
 | Capa | Tecnología |
 |---|---|
-| Framework | React Native 0.81 + Expo SDK 54 |
-| Navegación | Expo Router 6 (file-based routing) |
+| Framework | React Native 0.88 + Expo SDK 58 |
+| Navegación | Expo Router (file-based routing) |
 | Backend / DB | Supabase (PostgreSQL + Realtime + Storage) |
 | Lenguaje | TypeScript (strict mode) |
 | Fuentes | Nunito (Google Fonts) |
 | Iconos | Lucide React Native |
-| Drag & Drop | react-native-draggable-flatlist |
+| Drag & Drop | react-native-draglist |
 | Animaciones | react-native-reanimated |
 
 ## Estructura del proyecto
@@ -58,9 +58,10 @@ houseto/
 ├── hooks/                    # Custom hooks (useLookups)
 ├── lib/                      # Supabase client, tipos, tema, storage
 ├── assets/images/            # Iconos e imágenes
-├── supabase/migrations/      # Migraciones SQL
-└── android/                  # Proyecto nativo (generado por Expo)
+└── supabase/migrations/      # Migraciones SQL
 ```
+
+`android/` e `ios/` no se versionan: los genera `expo prebuild` a partir de `app.json`.
 
 ## Requisitos previos
 
@@ -103,14 +104,18 @@ Las migraciones SQL están en `supabase/migrations/`. Aplícalas en orden en tu 
 3. `create_storage_bucket_recetas_fotos` -- Bucket de almacenamiento para fotos
 4. `create_lookup_tables` -- Tablas de categorías y usuarios
 5. `lista_compra_add_orden_remove_categoria` -- Campo de orden para drag & drop
+6. `create_storage_bucket_recetas_videos` -- Bucket de almacenamiento para vídeos
+7. `add_todos_to_eventos_quien` -- Permitir 'Todos' en eventos
+8. `eventos_varias_personas` -- `eventos.quien` pasa a ser una lista de personas
+9. `lista_compra_log` -- Historial de cambios de la compra (8 días)
 
 ## Desarrollo
 
 ```bash
-# Servidor de desarrollo
+# Servidor de desarrollo (abrir con Expo Go o con la build de desarrollo)
 npm run dev
 
-# Ejecutar en Android (dispositivo/emulador)
+# Compilar e instalar build de desarrollo en el móvil por USB
 npm run android
 
 # Comprobar tipos
@@ -123,19 +128,11 @@ npm run lint
 ## Build
 
 ```bash
+# APK de release (arm64) en el Escritorio — Windows
+npm run apk
+
 # Exportar para web
 npm run build:web
-
-# Compilar APK con EAS
-eas build --platform android --profile preview
-
----
-
-npx expo prebuild
-cd ~/Documents/houseto/android
-./gradlew assembleRelease
-cp ~/Documents/houseto/android/app/build/outputs/apk/release/app-arm64-v8a-release.apk ~/Houseto-v1.0.2.apk
-
 ```
 
 ## Licencia

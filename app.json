@@ -7,7 +7,6 @@
     "icon": "./assets/icon.png",
     "scheme": "houseto",
     "userInterfaceStyle": "automatic",
-    "newArchEnabled": true,
 
     "ios": {
       "supportsTablet": true,
@@ -31,15 +30,17 @@
       "favicon": "./assets/favicon.png"
     },
 
-    "splash": {
-      "image": "./assets/splash.png",
-      "resizeMode": "contain",
-      "backgroundColor": "#ffffff"
-    },
-
     "plugins": [
       "expo-router",
       "expo-font",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 160,
+          "backgroundColor": "#7C2D3A"
+        }
+      ],
       "@react-native-community/datetimepicker",
       [
         "expo-image-picker",

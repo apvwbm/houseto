@@ -12,21 +12,10 @@ web-build/
 expo-env.d.ts
 
 # ==============================
-# Native - Android
+# Native (CNG: se generan con `expo prebuild` desde app.json)
 # ==============================
-android/.gradle/
-android/.kotlin/
-android/build/
-android/app/build/
-android/app/.cxx/
-android/local.properties
-
-# ==============================
-# Native - iOS
-# ==============================
-ios/Pods/
-ios/build/
-ios/*.xcworkspace/xcuserdata/
+/android
+/ios
 
 # ==============================
 # Signing & Certificates

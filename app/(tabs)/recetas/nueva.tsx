@@ -6,16 +6,22 @@ import {
   TouchableOpacity,
   StyleSheet,
   KeyboardAvoidingView,
-  Platform,
   Image,
+  ActivityIndicator,
 } from 'react-native';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { X, Check, Camera, Film } from 'lucide-react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { supabase } from '@/lib/supabase';
-import { uploadRecetaFoto, uploadRecetaVideo, isRemoteUrl } from '@/lib/storage';
+import {
+  uploadRecetaFoto,
+  uploadRecetaVideo,
+  deleteRecetaFoto,
+  deleteRecetaVideo,
+  isRemoteUrl,
+} from '@/lib/storage';
 import { Receta } from '@/lib/types';
 import { useLookups } from '@/hooks/useLookups';
 import { colors, fontSize, spacing, radius } from '@/lib/theme';
@@ -39,6 +45,10 @@ export default function NuevaRecetaScreen() {
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  // Mientras se escribe la URL del vídeo se muestra el campo, no la vista previa
+  const [escribiendoUrl, setEscribiendoUrl] = useState(false);
+  // Archivos guardados al abrir, para borrarlos de Storage si se cambian o quitan
+  const originalRef = useRef<{ foto: string | null; video: string | null }>({ foto: null, video: null });
 
   useEffect(() => {
     if (id) {
@@ -51,6 +61,7 @@ export default function NuevaRecetaScreen() {
           .maybeSingle();
 
         if (data) {
+          originalRef.current = { foto: data.foto, video: data.video_valor };
           setForm({
             nombre: data.nombre,
             descripcion: data.descripcion,
@@ -118,14 +129,20 @@ export default function NuevaRecetaScreen() {
         foto: fotoUrl,
       };
 
-      if (id) {
-        await supabase
-          .from('recetas')
-          .update({ ...data, updated_at: new Date().toISOString() })
-          .eq('id', id);
-      } else {
-        await supabase.from('recetas').insert(data);
+      const { error: dbError } = id
+        ? await supabase
+            .from('recetas')
+            .update({ ...data, updated_at: new Date().toISOString() })
+            .eq('id', id)
+        : await supabase.from('recetas').insert(data);
+      if (dbError) {
+        setError('Error al guardar. Comprueba la conexión.');
+        return;
       }
+
+      const original = originalRef.current;
+      if (original.foto && original.foto !== fotoUrl) deleteRecetaFoto(original.foto);
+      if (original.video && original.video !== videoValor) deleteRecetaVideo(original.video);
       router.back();
     } catch {
       setError('Error al guardar.');
@@ -145,18 +162,17 @@ export default function NuevaRecetaScreen() {
 
   if (loading) {
     return (
-    <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
-        <Text>Cargando...</Text>
+      <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
+        <ActivityIndicator color={colors.primary} size="large" style={{ marginTop: 40 }} />
       </SafeAreaView>
     );
   }
 
   return (
-    <SafeAreaView style={styles.safeArea} edges={['top']}>
-      <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-        style={{ flex: 1 }}
-      >
+    <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
+      {/* Con edge-to-edge Android no redimensiona la ventana al abrir el teclado:
+          'padding' en ambas plataformas ('height' no hace nada en Android) */}
+      <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
         <View style={styles.header}>
           <Text style={styles.title}>{id ? 'Editar receta' : 'Nueva receta'}</Text>
           <TouchableOpacity onPress={() => router.back()} activeOpacity={0.7}>
@@ -164,7 +180,11 @@ export default function NuevaRecetaScreen() {
           </TouchableOpacity>
         </View>
 
-        <ScrollView style={styles.scroll} showsVerticalScrollIndicator={false}>
+        <ScrollView
+          style={styles.scroll}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+        >
           <View style={styles.form}>
             <View style={styles.formGroup}>
               <Text style={styles.label}>Nombre *</Text>
@@ -184,6 +204,7 @@ export default function NuevaRecetaScreen() {
                 value={form.numero_personas}
                 onChangeText={(v) => setForm((f) => ({ ...f, numero_personas: v }))}
                 placeholder="3"
+                placeholderTextColor={colors.textMuted}
                 keyboardType="number-pad"
               />
             </View>
@@ -229,7 +250,6 @@ export default function NuevaRecetaScreen() {
                 placeholder="Ingredientes e instrucciones"
                 placeholderTextColor={colors.textMuted}
                 multiline
-                numberOfLines={5}
                 textAlignVertical="top"
               />
             </View>
@@ -269,7 +289,7 @@ export default function NuevaRecetaScreen() {
 
             <View style={styles.formGroup}>
               <Text style={styles.label}>Video</Text>
-              {form.video_valor ? (
+              {form.video_valor && !escribiendoUrl ? (
                 <View style={styles.mediaPreview}>
                   <View style={styles.videoPlaceholder}>
                     <Film size={24} color={colors.textMuted} strokeWidth={2} />
@@ -293,7 +313,7 @@ export default function NuevaRecetaScreen() {
                     <X size={16} color={colors.error} strokeWidth={2.5} />
                   </TouchableOpacity>
                 </View>
-              ) : form.video_tipo === 'url' ? (
+              ) : escribiendoUrl ? (
                 /* Modo URL: mostrar input de texto */
                 <View style={styles.videoUrlRow}>
                   <TextInput
@@ -307,16 +327,18 @@ export default function NuevaRecetaScreen() {
                     autoFocus
                     autoCapitalize="none"
                     keyboardType="url"
+                    onBlur={() => setEscribiendoUrl(false)}
                   />
                   <TouchableOpacity
                     style={styles.videoUrlCancel}
-                    onPress={() =>
+                    onPress={() => {
+                      setEscribiendoUrl(false);
                       setForm((f) => ({
                         ...f,
                         video_tipo: null,
                         video_valor: '',
-                      }))
-                    }
+                      }));
+                    }}
                     activeOpacity={0.7}
                   >
                     <X size={18} color={colors.textMuted} strokeWidth={2} />
@@ -346,13 +368,14 @@ export default function NuevaRecetaScreen() {
                   </TouchableOpacity>
                   <TouchableOpacity
                     style={[styles.pickerBtn, { flex: 1 }]}
-                    onPress={() =>
+                    onPress={() => {
+                      setEscribiendoUrl(true);
                       setForm((f) => ({
                         ...f,
                         video_tipo: 'url',
                         video_valor: '',
-                      }))
-                    }
+                      }));
+                    }}
                     activeOpacity={0.8}
                   >
                     <Text style={styles.pickerBtnText}>Pegar URL</Text>
@@ -429,8 +452,9 @@ const styles = StyleSheet.create({
     fontSize: fontSize.md,
     color: colors.text,
   },
+  // Crece con el texto: las recetas suelen ser largas
   textArea: {
-    height: 100,
+    minHeight: 160,
     paddingTop: spacing.md,
   },
   categoriasGrid: {
@@ -537,7 +561,6 @@ const styles = StyleSheet.create({
     gap: spacing.lg,
     paddingHorizontal: spacing.xl,
     paddingVertical: spacing.lg,
-    paddingBottom: 40,
     borderTopWidth: 1,
     borderTopColor: colors.border,
     backgroundColor: colors.surface,

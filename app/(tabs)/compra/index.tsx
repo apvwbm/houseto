@@ -5,22 +5,22 @@ import {
   StyleSheet,
   ActivityIndicator,
   TextInput,
-  KeyboardAvoidingView,
-  Platform,
-  Alert,
   FlatList,
   RefreshControl,
   Animated,
 } from 'react-native';
 import React, { useState, useEffect, useCallback, useRef, useMemo, memo } from 'react';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Plus, Check, Trash2, X, GripVertical, Pencil, ArrowDownAZ, Search, ListOrdered, RotateCcw } from 'lucide-react-native';
+import { useRouter } from 'expo-router';
+import { Plus, Check, Trash2, X, GripVertical, Pencil, ArrowDownAZ, Search, ListOrdered, RotateCcw, History } from 'lucide-react-native';
 import DragList, { DragListRenderItemInfo } from 'react-native-draglist';
 import { supabase } from '@/lib/supabase';
 import { ItemCompra } from '@/lib/types';
+import { normalizar } from '@/lib/utils';
 import { colors, fontSize, spacing, radius } from '@/lib/theme';
 import { Button } from '@/components/ui/Button';
 import { RefreshButton } from '@/components/ui/RefreshButton';
+import { HojaModal } from '@/components/ui/HojaModal';
 
 
 /* ─────────────────────────────────────
@@ -50,17 +50,16 @@ const emptyForm: ItemFormData = {
 };
 
 /* ─────────────────────────────────────
-   Helper: normalizar orden de un array
-   ───────────────────────────────────── */
-function normalizeOrden(arr: ItemCompra[]): ItemCompra[] {
-  return arr.map((item, idx) => ({ ...item, orden: idx }));
-}
-
-/* ─────────────────────────────────────
-   Helper: ordenar items por orden ascendente
+   Helper: ordenar items por orden ascendente.
+   Los huecos en `orden` (tras marcar o borrar) no importan: solo cuenta el orden relativo,
+   así no hay que reescribir toda la lista en la BD cada vez.
    ───────────────────────────────────── */
 function sortByOrden(arr: ItemCompra[]): ItemCompra[] {
   return [...arr].sort((a, b) => a.orden - b.orden);
+}
+
+function siguienteOrden(arr: ItemCompra[]): number {
+  return arr.length > 0 ? Math.max(...arr.map((i) => i.orden)) + 1 : 0;
 }
 
 /* Separator data item used in the flat list */
@@ -73,15 +72,15 @@ type ListItem =
 const noop = () => {};
 
 /* ─────────────────────────────────────
-   Persistir items a DB (fire-and-forget, no bloquea UI)
+   Persistir orden a DB (fire-and-forget, no bloquea UI)
    ───────────────────────────────────── */
-function persistItemsToDB(items: ItemCompra[]) {
+function persistOrdenToDB(items: ItemCompra[]) {
   const now = new Date().toISOString();
   Promise.all(
     items.map((i) =>
       supabase
         .from('lista_compra')
-        .update({ comprado: i.comprado, orden: i.orden, updated_at: now })
+        .update({ orden: i.orden, updated_at: now })
         .eq('id', i.id)
     )
   );
@@ -99,7 +98,7 @@ interface CompraItemProps {
   onDragEnd: () => void;
   onToggle: (id: string, comprado: boolean) => void;
   onEdit: (item: ItemCompra) => void;
-  onDelete: (id: string, nombre: string) => void;
+  onDelete: (item: ItemCompra) => void;
 }
 
 const CompraItem = memo(function CompraItem({
@@ -115,8 +114,7 @@ const CompraItem = memo(function CompraItem({
 }: CompraItemProps) {
   const showChecked = item.comprado || isFadingOut;
   return (
-    <TouchableOpacity
-      activeOpacity={0.7}
+    <View
       style={[
         styles.itemRow,
         showChecked && styles.itemRowComprado,
@@ -166,13 +164,13 @@ const CompraItem = memo(function CompraItem({
 
       {/* Delete */}
       <TouchableOpacity
-        onPress={() => onDelete(item.id, item.nombre)}
+        onPress={() => onDelete(item)}
         style={styles.actionBtn}
         activeOpacity={0.7}
       >
         <Trash2 size={16} color={colors.error} strokeWidth={2} />
       </TouchableOpacity>
-    </TouchableOpacity>
+    </View>
   );
 });
 
@@ -194,6 +192,7 @@ const SeparatorRow = memo(function SeparatorRow() {
    ═════════════════════════════════════ */
 export default function CompraScreen() {
   const insets = useSafeAreaInsets();
+  const router = useRouter();
   // items = solo los NO comprados
   const [items, setItems] = useState<ItemCompra[]>([]);
   // searchCheckedResults = items comprados que coinciden con la búsqueda
@@ -204,14 +203,17 @@ export default function CompraScreen() {
   const [editingItem, setEditingItem] = useState<ItemCompra | null>(null);
   const [form, setForm] = useState<ItemFormData>(emptyForm);
   const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  // Nombres añadidos desde que se abrió el formulario (alta continua)
+  const [anadidos, setAnadidos] = useState<string[]>([]);
   const [ordenAlfabetico, setOrdenAlfabetico] = useState(false);
   const [busqueda, setBusqueda] = useState('');
 
-  // Ref to always have fresh items in callbacks
-  const itemsRef = useRef(items);
-  itemsRef.current = items;
+  const nombreInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
+  const cantidadInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
 
-  // Guard temporal: ignora eventos Realtime durante un periodo tras acción optimista
+  // Tras una acción optimista se retrasa el refetch por Realtime, para que no pise
+  // el estado local antes de que la escritura llegue a la BD
   const realtimeMutedUntilRef = useRef(0);
   const muteRealtime = useCallback((ms = 2000) => {
     realtimeMutedUntilRef.current = Date.now() + ms;
@@ -220,68 +222,59 @@ export default function CompraScreen() {
   // Timer para debounce de búsqueda de comprados
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const fetchItems = useCallback(async (silent = false) => {
-    if (!silent) setLoading(true);
-    const { data, error: err } = await supabase
-      .from('lista_compra')
-      .select('*')
-      .eq('comprado', false)
-      .order('orden', { ascending: true });
-
-    if (!err && data) {
-      setItems(sortByOrden(data));
-    }
-    if (!silent) setLoading(false);
-  }, []);
+  const fetchItems = useCallback(
+    () =>
+      supabase
+        .from('lista_compra')
+        .select('*')
+        .eq('comprado', false)
+        .order('orden', { ascending: true })
+        .then(({ data, error: err }) => {
+          if (!err && data) setItems(sortByOrden(data));
+          setLoading(false);
+        }),
+    []
+  );
 
   const handleRefresh = useCallback(async () => {
     setIsRefreshing(true);
-    // Fetch items no comprados
-    const { data, error: err } = await supabase
-      .from('lista_compra')
-      .select('*')
-      .eq('comprado', false)
-      .order('orden', { ascending: true });
-
-    if (!err && data) {
-      setItems(sortByOrden(data));
-    }
-
+    await fetchItems();
     // Si hay búsqueda activa, también refrescar los resultados de comprados
     if (busqueda.trim()) {
-      const results = await searchCheckedItems(busqueda);
-      setSearchCheckedResults(results);
+      setSearchCheckedResults(await searchCheckedItems(busqueda));
     }
-
     setIsRefreshing(false);
-  }, [busqueda]);
+  }, [busqueda, fetchItems]);
 
   useEffect(() => {
     fetchItems();
   }, [fetchItems]);
 
   useEffect(() => {
+    // Debounce: una ráfaga de cambios (p. ej. reordenar) provoca un solo refetch, y los
+    // cambios de otros dispositivos durante el silencio no se pierden, solo se retrasan
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const channel = supabase
       .channel('compra_changes')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'lista_compra' }, () => {
-        if (Date.now() < realtimeMutedUntilRef.current) return;
-        fetchItems(true);
+        clearTimeout(timer);
+        const espera = Math.max(0, realtimeMutedUntilRef.current - Date.now()) + 300;
+        timer = setTimeout(fetchItems, espera);
       })
       .subscribe();
     return () => {
+      clearTimeout(timer);
       supabase.removeChannel(channel);
     };
   }, [fetchItems]);
 
   /* ── Buscar items comprados cuando cambia la búsqueda (debounced) ── */
+  // Al vaciar la búsqueda los resultados se limpian en cambiarBusqueda
   useEffect(() => {
     if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
 
     const q = busqueda.trim();
-    if (!q) {
-      setSearchCheckedResults([]);
-      return;
-    }
+    if (!q) return;
 
     searchTimerRef.current = setTimeout(async () => {
       const results = await searchCheckedItems(q);
@@ -293,14 +286,17 @@ export default function CompraScreen() {
     };
   }, [busqueda]);
 
+  function cambiarBusqueda(texto: string) {
+    setBusqueda(texto);
+    if (!texto.trim()) setSearchCheckedResults([]);
+  }
+
   /* ── Filtrado de items no comprados por búsqueda ── */
   const itemsFiltrados = useMemo(() => {
-    if (!busqueda.trim()) return items;
-    const q = busqueda.toLowerCase().trim();
+    const q = normalizar(busqueda);
+    if (!q) return items;
     return items.filter(
-      (i) =>
-        i.nombre.toLowerCase().includes(q) ||
-        (i.cantidad && i.cantidad.toLowerCase().includes(q))
+      (i) => normalizar(i.nombre).includes(q) || normalizar(i.cantidad || '').includes(q)
     );
   }, [items, busqueda]);
 
@@ -341,6 +337,7 @@ export default function CompraScreen() {
   function openForm() {
     setEditingItem(null);
     setForm(emptyForm);
+    setAnadidos([]);
     setShowForm(true);
     setError('');
   }
@@ -348,91 +345,104 @@ export default function CompraScreen() {
   function openEditForm(item: ItemCompra) {
     setEditingItem(item);
     setForm({ nombre: item.nombre, cantidad: item.cantidad || '' });
+    setAnadidos([]);
     setShowForm(true);
     setError('');
   }
 
-  async function handleSubmit() {
+  function closeForm() {
+    setShowForm(false);
     setError('');
-    if (!form.nombre.trim()) {
+    setEditingItem(null);
+  }
+
+  async function handleSubmit() {
+    if (saving) return;
+    setError('');
+    const nombre = form.nombre.trim();
+    const cantidad = form.cantidad.trim();
+    if (!nombre) {
       setError('El nombre es obligatorio');
       return;
     }
 
+    if (!editingItem) {
+      const repetido = items.find((i) => normalizar(i.nombre) === normalizar(nombre));
+      if (repetido) {
+        setError(`«${repetido.nombre}» ya está en la lista`);
+        return;
+      }
+    }
+
+    setSaving(true);
     muteRealtime();
 
     if (editingItem) {
       const { error: err } = await supabase
         .from('lista_compra')
-        .update({
-          nombre: form.nombre.trim(),
-          cantidad: form.cantidad.trim(),
-          updated_at: new Date().toISOString(),
-        })
+        .update({ nombre, cantidad, updated_at: new Date().toISOString() })
         .eq('id', editingItem.id);
+      setSaving(false);
 
       if (err) {
         setError('Error al guardar');
         return;
       }
 
-      setItems((prev) =>
-        prev.map((i) =>
-          i.id === editingItem.id
-            ? { ...i, nombre: form.nombre.trim(), cantidad: form.cantidad.trim() }
-            : i
-        )
+      setItems((prev) => prev.map((i) => (i.id === editingItem.id ? { ...i, nombre, cantidad } : i)));
+      setSearchCheckedResults((prev) =>
+        prev.map((i) => (i.id === editingItem.id ? { ...i, nombre, cantidad } : i))
       );
-    } else {
-      // New item: orden = max orden among current items + 1 (goes last)
-      const current = itemsRef.current;
-      const maxOrden = current.length > 0 ? Math.max(...current.map((i) => i.orden)) : -1;
-      const newOrden = maxOrden + 1;
-
-      const { error: insertErr } = await supabase.from('lista_compra').insert({
-        nombre: form.nombre.trim(),
-        cantidad: form.cantidad.trim(),
-        comprado: false,
-        orden: newOrden,
-      });
-
-      if (insertErr) {
-        setError('Error al añadir');
-        return;
-      }
+      closeForm();
+      return;
     }
 
+    // Nuevo item: va al final de la lista
+    const { data, error: insertErr } = await supabase
+      .from('lista_compra')
+      .insert({ nombre, cantidad, comprado: false, orden: siguienteOrden(items) })
+      .select()
+      .single();
+    setSaving(false);
+
+    if (insertErr || !data) {
+      setError('Error al añadir');
+      return;
+    }
+
+    // El formulario se queda abierto para añadir varios seguidos
+    setItems((prev) => [...prev, data]);
+    setAnadidos((prev) => [...prev, nombre]);
     setForm(emptyForm);
-    setEditingItem(null);
-    setShowForm(false);
-    fetchItems(true);
+    nombreInputRef.current?.focus();
   }
 
   /* ── Toggle comprado (optimista + 1 sola query a DB) ── */
   // IDs de items marcándose como comprados (para animación visual breve)
   const [fadingOutIds, setFadingOutIds] = useState<Set<string>>(new Set());
+  // Timers del fade por item, para poder cancelarlos al deshacer
+  const fadeTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
 
-  /* ── Snackbar de deshacer ── */
-  // Item que se acaba de marcar como comprado (para poder revertirlo)
-  const [accionDeshacer, setAccionDeshacer] = useState<{ item: ItemCompra } | null>(null);
+  /* ── Snackbar de deshacer (marcar o borrar) ── */
+  const [snackbar, setSnackbar] = useState<{ texto: string; deshacer: () => void } | null>(null);
   // Timer de auto-cierre del snackbar (4 segundos)
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // IDs de toggles cancelados por el usuario (evita que el setTimeout los elimine)
-  const cancelledToggleIdsRef = useRef<Set<string>>(new Set());
   // Valor animado para el deslizamiento del snackbar desde abajo
-  const snackbarAnim = useRef(new Animated.Value(0)).current;
+  const [snackbarAnim] = useState(() => new Animated.Value(0));
 
-  // Limpiar timer al desmontar el componente
+  // Limpiar timers al desmontar el componente
   useEffect(() => {
+    const fadeTimers = fadeTimersRef.current;
     return () => {
       if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+      fadeTimers.forEach(clearTimeout);
     };
   }, []);
 
   /* ── Mostrar snackbar con opción de deshacer ── */
-  function mostrarSnackbar(item: ItemCompra) {
+  function mostrarSnackbar(texto: string, deshacer: () => void) {
     snackbarAnim.setValue(0);
-    setAccionDeshacer({ item });
+    setSnackbar({ texto, deshacer });
     Animated.spring(snackbarAnim, {
       toValue: 1,
       useNativeDriver: true,
@@ -440,9 +450,7 @@ export default function CompraScreen() {
       stiffness: 300,
     }).start();
     if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
-    undoTimerRef.current = setTimeout(() => {
-      ocultarSnackbar();
-    }, 4000);
+    undoTimerRef.current = setTimeout(ocultarSnackbar, 4000);
   }
 
   /* ── Ocultar snackbar con animación de salida ── */
@@ -455,84 +463,40 @@ export default function CompraScreen() {
       toValue: 0,
       duration: 200,
       useNativeDriver: true,
-    }).start(() => setAccionDeshacer(null));
+    }).start(() => setSnackbar(null));
   }
 
-  /* ── Deshacer la última acción de marcar como comprado ── */
-  function deshacerAccion() {
-    if (!accionDeshacer) return;
-    const { item } = accionDeshacer;
+  function pulsarDeshacer() {
+    snackbar?.deshacer();
+    ocultarSnackbar();
+  }
 
-    // Cancelar timer de auto-cierre
-    if (undoTimerRef.current) {
-      clearTimeout(undoTimerRef.current);
-      undoTimerRef.current = null;
-    }
-
-    // Marcar el toggle como cancelado: el setTimeout del fade no eliminará el item
-    cancelledToggleIdsRef.current.add(item.id);
-
-    // Ocultar snackbar
-    Animated.timing(snackbarAnim, {
-      toValue: 0,
-      duration: 200,
-      useNativeDriver: true,
-    }).start(() => setAccionDeshacer(null));
-
-    // Quitar de fadingOutIds por si el item todavía está en la animación de fade
+  function quitarFadingOut(id: string) {
     setFadingOutIds((prev) => {
       const next = new Set(prev);
-      next.delete(item.id);
+      next.delete(id);
       return next;
     });
-
-    // Restaurar item en la lista en su posición original
-    setItems((current) => {
-      // Si el item sigue en la lista (undo muy rápido, <250ms), no hacer nada
-      if (current.some((i) => i.id === item.id)) return current;
-      // Insertar en la posición original y renormalizar orden
-      const newItems = [...current];
-      const insertAt = Math.min(item.orden, newItems.length);
-      newItems.splice(insertAt, 0, { ...item, comprado: false });
-      return normalizeOrden(newItems);
-    });
-
-    // Revertir en DB: volver a comprado=false
-    muteRealtime();
-    supabase
-      .from('lista_compra')
-      .update({ comprado: false, updated_at: new Date().toISOString() })
-      .eq('id', item.id)
-      .then(() => {});
   }
 
   function toggleComprado(id: string, comprado: boolean) {
-    const nowChecked = !comprado;
-
-    if (nowChecked) {
+    if (!comprado) {
       // Capturar el item antes de que sea eliminado (para poder revertir)
-      const itemCapturado = itemsRef.current.find((i) => i.id === id);
+      const item = items.find((i) => i.id === id);
+      if (!item) return;
 
       // 1. Feedback visual inmediato: mostrar check antes de quitar
       setFadingOutIds((prev) => new Set(prev).add(id));
 
       // 2. Tras un breve delay, quitar de la lista local
-      setTimeout(() => {
-        // Si el usuario pulsó "Deshacer", no eliminar
-        if (cancelledToggleIdsRef.current.has(id)) {
-          cancelledToggleIdsRef.current.delete(id);
-          return;
-        }
-        setFadingOutIds((prev) => {
-          const next = new Set(prev);
-          next.delete(id);
-          return next;
-        });
-        setItems((current) => {
-          const remaining = current.filter((i) => i.id !== id);
-          return normalizeOrden(remaining);
-        });
-      }, 250);
+      fadeTimersRef.current.set(
+        id,
+        setTimeout(() => {
+          fadeTimersRef.current.delete(id);
+          quitarFadingOut(id);
+          setItems((current) => current.filter((i) => i.id !== id));
+        }, 250)
+      );
 
       // 3. Persistir solo este item (1 query)
       muteRealtime();
@@ -542,20 +506,28 @@ export default function CompraScreen() {
         .eq('id', id)
         .then(() => {});
 
-      // 4. Mostrar snackbar de deshacer
-      if (itemCapturado) {
-        mostrarSnackbar(itemCapturado);
-      }
+      // 4. Snackbar para deshacer: vuelve a su posición original (conserva su `orden`)
+      mostrarSnackbar(`«${item.nombre}» marcado`, () => {
+        clearTimeout(fadeTimersRef.current.get(id));
+        fadeTimersRef.current.delete(id);
+        quitarFadingOut(id);
+        setItems((current) =>
+          current.some((i) => i.id === id) ? current : sortByOrden([...current, item])
+        );
+        muteRealtime();
+        supabase
+          .from('lista_compra')
+          .update({ comprado: false, updated_at: new Date().toISOString() })
+          .eq('id', id)
+          .then(() => {});
+      });
     } else {
-      // Desmarcar (viene de searchCheckedResults) -> añadir a la lista local
+      // Desmarcar (viene de searchCheckedResults) -> añadir al final de la lista local
       const checkedItem = searchCheckedResults.find((i) => i.id === id);
       if (!checkedItem) return;
 
-      const current = itemsRef.current;
-      const maxOrden = current.length > 0 ? Math.max(...current.map((i) => i.orden)) : -1;
-      const newOrden = maxOrden + 1;
-      const newItem: ItemCompra = { ...checkedItem, comprado: false, orden: newOrden };
-      setItems((prev) => [...prev, newItem]);
+      const newOrden = siguienteOrden(items);
+      setItems((prev) => [...prev, { ...checkedItem, comprado: false, orden: newOrden }]);
 
       // Quitar de los resultados de búsqueda de comprados
       setSearchCheckedResults((prev) => prev.filter((i) => i.id !== id));
@@ -570,72 +542,44 @@ export default function CompraScreen() {
     }
   }
 
-  /* ── Delete with confirmation ── */
-  function confirmDelete(id: string, nombre: string) {
-    Alert.alert(
-      'Borrar item',
-      `¿Borrar "${nombre}" de la lista?`,
-      [
-        { text: 'Cancelar', style: 'cancel' },
-        {
-          text: 'Borrar',
-          style: 'destructive',
-          onPress: () => deleteItem(id),
-        },
-      ]
-    );
-  }
-
-  async function deleteItem(id: string) {
-    const prev = itemsRef.current;
-    const remaining = prev.filter((i) => i.id !== id);
-    const reordered = normalizeOrden(remaining);
-
-    setItems(reordered);
-    // También quitar de resultados de búsqueda de comprados por si estaba ahí
-    setSearchCheckedResults((p) => p.filter((i) => i.id !== id));
+  /* ── Borrar (optimista, con deshacer en lugar de confirmación) ── */
+  function deleteItem(item: ItemCompra) {
+    setItems((prev) => prev.filter((i) => i.id !== item.id));
+    setSearchCheckedResults((prev) => prev.filter((i) => i.id !== item.id));
 
     muteRealtime();
+    supabase
+      .from('lista_compra')
+      .delete()
+      .eq('id', item.id)
+      .then(({ error: err }) => {
+        if (err) fetchItems();
+      });
 
-    // Delete from DB
-    const { error: err } = await supabase.from('lista_compra').delete().eq('id', id);
-    if (err) {
-      setItems(prev);
-      return;
-    }
-
-    // Persistir nuevo orden
-    persistItemsToDB(reordered);
+    mostrarSnackbar(`«${item.nombre}» borrado`, () => {
+      // Se vuelve a insertar con el mismo id y orden
+      if (item.comprado) setSearchCheckedResults((prev) => [...prev, item]);
+      else setItems((prev) => sortByOrden([...prev, item]));
+      muteRealtime();
+      supabase
+        .from('lista_compra')
+        .insert({
+          id: item.id,
+          nombre: item.nombre,
+          cantidad: item.cantidad,
+          comprado: item.comprado,
+          orden: item.orden,
+        })
+        .then(() => {});
+    });
   }
-
-  // Refs estables para callbacks dentro de renderItem
-  const toggleCompradoRef = useRef(toggleComprado);
-  const openEditFormRef = useRef(openEditForm);
-  const confirmDeleteRef = useRef(confirmDelete);
-  toggleCompradoRef.current = toggleComprado;
-  openEditFormRef.current = openEditForm;
-  confirmDeleteRef.current = confirmDelete;
-
-  // Callbacks estables que usan refs (nunca cambian de referencia)
-  const stableToggle = useCallback((id: string, comprado: boolean) => {
-    toggleCompradoRef.current(id, comprado);
-  }, []);
-  const stableEdit = useCallback((item: ItemCompra) => {
-    openEditFormRef.current(item);
-  }, []);
-  const stableDelete = useCallback((id: string, nombre: string) => {
-    confirmDeleteRef.current(id, nombre);
-  }, []);
 
   /* ── Dragging allowed only when not filtering/sorting alphabetically ── */
   const dragEnabled = !ordenAlfabetico && !busqueda.trim();
 
   /* ── Handle reorder from DragList (síncrono, fire-and-forget DB) ── */
-  const listDataRef = useRef(listData);
-  listDataRef.current = listData;
-
-  const onReordered = useCallback(async (fromIndex: number, toIndex: number) => {
-    const current = [...listDataRef.current];
+  function onReordered(fromIndex: number, toIndex: number) {
+    const current = [...listData];
     const [removed] = current.splice(fromIndex, 1);
     current.splice(toIndex, 0, removed);
 
@@ -654,71 +598,73 @@ export default function CompraScreen() {
 
     // Persistir sin bloquear
     muteRealtime();
-    persistItemsToDB(reordered);
-  }, [muteRealtime]);
+    persistOrdenToDB(reordered);
+  }
 
   /* ── Render item para DragList ── */
-  const renderDragItem = useCallback(
-    (info: DragListRenderItemInfo<ListItem>) => {
-      const { item, onDragStart, onDragEnd, isActive } = info;
+  function renderDragItem(info: DragListRenderItemInfo<ListItem>) {
+    const { item, onDragStart, onDragEnd, isActive } = info;
 
-      if (item.type === 'separator') {
-        return <SeparatorRow />;
-      }
+    if (item.type === 'separator') {
+      return <SeparatorRow />;
+    }
 
-      return (
-        <CompraItem
-          item={item}
-          isActive={isActive}
-          isFadingOut={fadingOutIds.has(item.id)}
-          dragEnabled
-          onDragStart={onDragStart}
-          onDragEnd={onDragEnd}
-          onToggle={stableToggle}
-          onEdit={stableEdit}
-          onDelete={stableDelete}
-        />
-      );
-    },
-    [stableToggle, stableEdit, stableDelete, fadingOutIds]
-  );
+    return (
+      <CompraItem
+        item={item}
+        isActive={isActive}
+        isFadingOut={fadingOutIds.has(item.id)}
+        dragEnabled
+        onDragStart={onDragStart}
+        onDragEnd={onDragEnd}
+        onToggle={toggleComprado}
+        onEdit={openEditForm}
+        onDelete={deleteItem}
+      />
+    );
+  }
 
   /* ── Render item para FlatList (sin drag, más ligero) ── */
-  const renderFlatItem = useCallback(
-    ({ item }: { item: ListItem }) => {
-      if (item.type === 'separator') {
-        return <SeparatorRow />;
-      }
+  function renderFlatItem({ item }: { item: ListItem }) {
+    if (item.type === 'separator') {
+      return <SeparatorRow />;
+    }
 
-      return (
-        <CompraItem
-          item={item}
-          isActive={false}
-          isFadingOut={fadingOutIds.has(item.id)}
-          dragEnabled={false}
-          onDragStart={noop}
-          onDragEnd={noop}
-          onToggle={stableToggle}
-          onEdit={stableEdit}
-          onDelete={stableDelete}
-        />
-      );
-    },
-    [stableToggle, stableEdit, stableDelete, fadingOutIds]
-  );
+    return (
+      <CompraItem
+        item={item}
+        isActive={false}
+        isFadingOut={fadingOutIds.has(item.id)}
+        dragEnabled={false}
+        onDragStart={noop}
+        onDragEnd={noop}
+        onToggle={toggleComprado}
+        onEdit={openEditForm}
+        onDelete={deleteItem}
+      />
+    );
+  }
 
   const keyExtractor = useCallback((item: ListItem) => item.id, []);
 
   // Tab bar height to account for in overlays
   const tabBarHeight = 64 + insets.bottom;
 
-   return (
-     <SafeAreaView style={styles.safeArea} edges={['top']}>
-       <View style={styles.topBar}>
-         <Text style={styles.title}>Compra</Text>
-         <View style={styles.topBarActions}>
-           <RefreshButton isRefreshing={isRefreshing} onPress={handleRefresh} />
-           <TouchableOpacity
+  return (
+    <SafeAreaView style={styles.safeArea} edges={['top']}>
+      <View style={styles.topBar}>
+        {/* Acceso discreto al historial: tocar el título */}
+        <TouchableOpacity
+          style={styles.titleBtn}
+          onPress={() => router.push('/compra/historial')}
+          activeOpacity={0.6}
+        >
+          <Text style={styles.title}>Compra</Text>
+          <History size={14} color={colors.textMuted} strokeWidth={2} />
+        </TouchableOpacity>
+        <View style={styles.topBarActions}>
+          <RefreshButton isRefreshing={isRefreshing} onPress={handleRefresh} />
+          <TouchableOpacity
             style={[styles.sortBtn, ordenAlfabetico && styles.sortBtnActive]}
             onPress={() => setOrdenAlfabetico((v) => !v)}
             activeOpacity={0.8}
@@ -741,12 +687,12 @@ export default function CompraScreen() {
         <TextInput
           style={styles.searchInput}
           value={busqueda}
-          onChangeText={setBusqueda}
-          placeholder="Buscar producto..."
+          onChangeText={cambiarBusqueda}
+          placeholder="Buscar (también en lo ya comprado)..."
           placeholderTextColor={colors.textMuted}
         />
         {busqueda.length > 0 && (
-          <TouchableOpacity onPress={() => setBusqueda('')} activeOpacity={0.7}>
+          <TouchableOpacity onPress={() => cambiarBusqueda('')} activeOpacity={0.7}>
             <X size={16} color={colors.textMuted} strokeWidth={2} />
           </TouchableOpacity>
         )}
@@ -764,6 +710,15 @@ export default function CompraScreen() {
       ) : uncheckedItems.length === 0 && checkedItems.length === 0 ? (
         <View style={styles.emptyState}>
           <Text style={styles.emptyText}>Sin resultados para &quot;{busqueda}&quot;</Text>
+          <TouchableOpacity
+            onPress={() => {
+              openForm();
+              setForm({ nombre: busqueda.trim(), cantidad: '' });
+            }}
+            activeOpacity={0.8}
+          >
+            <Text style={styles.emptyLink}>+ Añadir «{busqueda.trim()}»</Text>
+          </TouchableOpacity>
         </View>
       ) : dragEnabled ? (
         <DragList
@@ -775,7 +730,7 @@ export default function CompraScreen() {
           contentContainerStyle={[styles.listContent, { paddingBottom: 80 + tabBarHeight }]}
           showsVerticalScrollIndicator={false}
         />
-             ) : (
+      ) : (
         <FlatList
           data={listData}
           renderItem={renderFlatItem}
@@ -783,6 +738,7 @@ export default function CompraScreen() {
           style={styles.list}
           contentContainerStyle={[styles.listContent, { paddingBottom: 80 + tabBarHeight }]}
           showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
           refreshControl={
             <RefreshControl
               refreshing={isRefreshing}
@@ -793,75 +749,72 @@ export default function CompraScreen() {
         />
       )}
 
-      {showForm && (
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-          style={[styles.formOverlay, { bottom: tabBarHeight }]}
-        >
-          <TouchableOpacity
-            style={styles.formOverlayBg}
-            activeOpacity={1}
-            onPress={() => { setShowForm(false); setError(''); setEditingItem(null); }}
-          />
-          <View style={styles.formSheet}>
-            <View style={styles.formHeader}>
-              <Text style={styles.formTitle}>
-                {editingItem ? 'Editar item' : 'Nuevo item'}
-              </Text>
-              <TouchableOpacity
-                onPress={() => { setShowForm(false); setError(''); setEditingItem(null); }}
-                activeOpacity={0.7}
-              >
-                <X size={20} color={colors.text} strokeWidth={2} />
-              </TouchableOpacity>
-            </View>
-
-            <View style={styles.formContent}>
-              <View style={styles.formGroup}>
-                <Text style={styles.label}>Producto *</Text>
-                <TextInput
-                  style={styles.input}
-                  value={form.nombre}
-                  onChangeText={(v) => setForm((f) => ({ ...f, nombre: v }))}
-                  placeholder="Nombre del producto"
-                  placeholderTextColor={colors.textMuted}
-                  autoFocus
-                />
-              </View>
-
-              <View style={styles.formGroup}>
-                <Text style={styles.label}>Cantidad (opcional)</Text>
-                <TextInput
-                  style={styles.input}
-                  value={form.cantidad}
-                  onChangeText={(v) => setForm((f) => ({ ...f, cantidad: v }))}
-                  placeholder="Ej: 2kg, 1L"
-                  placeholderTextColor={colors.textMuted}
-                />
-              </View>
-
-              {error ? <Text style={styles.errorText}>{error}</Text> : null}
-            </View>
-
-            <View style={styles.formActions}>
-              <Button
-                title="Cancelar"
-                onPress={() => { setShowForm(false); setError(''); setEditingItem(null); }}
-                variant="ghost"
-                style={{ flex: 1 }}
-              />
-              <Button
-                title={editingItem ? 'Guardar' : 'Añadir'}
-                onPress={handleSubmit}
-                style={{ flex: 1 }}
-              />
-            </View>
+      <HojaModal
+        visible={showForm}
+        titulo={editingItem ? 'Editar item' : 'Nuevo item'}
+        onClose={closeForm}
+        pie={
+          <>
+            <Button
+              title={editingItem || anadidos.length === 0 ? 'Cancelar' : 'Listo'}
+              onPress={closeForm}
+              variant="ghost"
+              style={{ flex: 1 }}
+            />
+            <Button
+              title={editingItem ? 'Guardar' : 'Añadir'}
+              onPress={handleSubmit}
+              loading={saving}
+              style={{ flex: 1 }}
+            />
+          </>
+        }
+      >
+        <View style={styles.formContent}>
+          <View style={styles.formGroup}>
+            <Text style={styles.label}>Producto *</Text>
+            <TextInput
+              ref={nombreInputRef}
+              style={styles.input}
+              value={form.nombre}
+              onChangeText={(v) => setForm((f) => ({ ...f, nombre: v }))}
+              placeholder="Nombre del producto"
+              placeholderTextColor={colors.textMuted}
+              autoCapitalize="sentences"
+              autoFocus
+              returnKeyType="next"
+              submitBehavior="submit"
+              onSubmitEditing={() => cantidadInputRef.current?.focus()}
+            />
           </View>
-         </KeyboardAvoidingView>
-       )}
 
-      {/* Snackbar de deshacer (aparece al marcar un item como comprado) */}
-      {accionDeshacer && (
+          <View style={styles.formGroup}>
+            <Text style={styles.label}>Cantidad (opcional)</Text>
+            <TextInput
+              ref={cantidadInputRef}
+              style={styles.input}
+              value={form.cantidad}
+              onChangeText={(v) => setForm((f) => ({ ...f, cantidad: v }))}
+              placeholder="Ej: 2kg, 1L"
+              placeholderTextColor={colors.textMuted}
+              returnKeyType={editingItem ? 'done' : 'send'}
+              submitBehavior="submit"
+              onSubmitEditing={handleSubmit}
+            />
+          </View>
+
+          {error ? <Text style={styles.errorText}>{error}</Text> : null}
+
+          {anadidos.length > 0 && (
+            <Text style={styles.anadidosText} numberOfLines={2}>
+              ✓ Añadido: {anadidos.join(', ')}
+            </Text>
+          )}
+        </View>
+      </HojaModal>
+
+      {/* Snackbar de deshacer (aparece al marcar o borrar un item) */}
+      {snackbar && (
         <Animated.View
           style={[
             styles.snackbar,
@@ -880,9 +833,9 @@ export default function CompraScreen() {
           ]}
         >
           <Text style={styles.snackbarText} numberOfLines={1}>
-            «{accionDeshacer.item.nombre}» marcado
+            {snackbar.texto}
           </Text>
-          <TouchableOpacity onPress={deshacerAccion} style={styles.snackbarBtn} activeOpacity={0.8}>
+          <TouchableOpacity onPress={pulsarDeshacer} style={styles.snackbarBtn} activeOpacity={0.8}>
             <RotateCcw size={14} color="#fff" strokeWidth={2.5} />
             <Text style={styles.snackbarBtnText}>Deshacer</Text>
           </TouchableOpacity>
@@ -908,6 +861,11 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingHorizontal: spacing.xl,
     paddingVertical: spacing.md,
+  },
+  titleBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
   },
   topBarActions: {
     flexDirection: 'row',
@@ -1001,13 +959,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.md,
+    paddingVertical: spacing.xs,
   },
   itemTextWrap: {
     flex: 1,
   },
   checkbox: {
-    width: 22,
-    height: 22,
+    width: 24,
+    height: 24,
     borderRadius: radius.sm,
     borderWidth: 2,
     borderColor: colors.border,
@@ -1070,39 +1029,9 @@ const styles = StyleSheet.create({
     fontSize: fontSize.md,
     color: colors.primary,
   },
-  formOverlay: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    justifyContent: 'flex-end',
-  },
-  formOverlayBg: {
-    ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(0,0,0,0.3)',
-  },
-  formSheet: {
-    backgroundColor: colors.surface,
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    paddingHorizontal: spacing.xl,
-    paddingTop: spacing.xl,
-    paddingBottom: spacing.xxl,
-  },
-  formHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: spacing.xl,
-  },
-  formTitle: {
-    fontFamily: 'Nunito-ExtraBold',
-    fontSize: fontSize.xl,
-    color: colors.text,
-  },
   formContent: {
     gap: spacing.lg,
-    marginBottom: spacing.lg,
+    marginBottom: spacing.sm,
   },
   formGroup: {
     gap: spacing.sm,
@@ -1128,9 +1057,10 @@ const styles = StyleSheet.create({
     fontSize: fontSize.sm,
     color: colors.error,
   },
-  formActions: {
-    flexDirection: 'row',
-    gap: spacing.lg,
+  anadidosText: {
+    fontFamily: 'Nunito-SemiBold',
+    fontSize: fontSize.sm,
+    color: colors.success,
   },
   snackbar: {
     position: 'absolute',

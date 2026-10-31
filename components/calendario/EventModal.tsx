@@ -1,21 +1,21 @@
 import {
-  Modal,
   View,
   Text,
   TextInput,
-  ScrollView,
   TouchableOpacity,
   StyleSheet,
   Alert,
   Platform,
 } from 'react-native';
-import { useState, useEffect, useMemo } from 'react';
-import { X, Calendar, Clock } from 'lucide-react-native';
+import { useState } from 'react';
+import { Calendar, Clock, Check } from 'lucide-react-native';
 import DateTimePicker, { DateTimePickerEvent } from '@react-native-community/datetimepicker';
-import { Evento, Quien, MESES } from '@/lib/types';
+import { Evento, MESES } from '@/lib/types';
+import { fechaISO } from '@/lib/utils';
 import { useLookups } from '@/hooks/useLookups';
 import { colors, fontSize, spacing, radius } from '@/lib/theme';
 import { Button } from '@/components/ui/Button';
+import { HojaModal } from '@/components/ui/HojaModal';
 
 interface EventModalProps {
   visible: boolean;
@@ -33,7 +33,7 @@ const emptyForm = {
   fecha_fin: '',
   hora_inicio: '',
   hora_fin: '',
-  quien: 'Aitor' as Quien,
+  quien: [] as string[],
 };
 
 type PickerTarget = 'fecha_inicio' | 'fecha_fin' | 'hora_inicio' | 'hora_fin';
@@ -50,10 +50,6 @@ function parseTimeStr(s: string): Date {
   return d;
 }
 
-function formatDateStr(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
-
 function formatTimeStr(d: Date): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
@@ -62,11 +58,6 @@ function formatDateDisplay(s: string): string {
   if (!s) return 'Seleccionar';
   const [y, m, d] = s.split('-').map(Number);
   return `${d} ${MESES[m - 1]?.slice(0, 3)} ${y}`;
-}
-
-function formatTimeDisplay(s: string): string {
-  if (!s) return 'Seleccionar';
-  return s;
 }
 
 export function EventModal({
@@ -78,103 +69,96 @@ export function EventModal({
   onDelete,
 }: EventModalProps) {
   const { usuarios, usuarioColors } = useLookups();
-  const quienOptions = useMemo(() => usuarios.map((u) => u.nombre), [usuarios]);
   const [form, setForm] = useState(emptyForm);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState('');
   const [pickerTarget, setPickerTarget] = useState<PickerTarget | null>(null);
 
-  useEffect(() => {
+  // Al abrirse se rellena el formulario (ajuste de estado en render, sin efecto)
+  const [visibleAntes, setVisibleAntes] = useState(false);
+  if (visible !== visibleAntes) {
+    setVisibleAntes(visible);
     if (visible) {
-      if (evento) {
-        setForm({
-          nombre: evento.nombre,
-          descripcion: evento.descripcion || '',
-          fecha_inicio: evento.fecha_inicio,
-          fecha_fin: evento.fecha_fin,
-          hora_inicio: evento.hora_inicio?.slice(0, 5) || '',
-          hora_fin: evento.hora_fin?.slice(0, 5) || '',
-          quien: evento.quien,
-        });
-      } else {
-        setForm({
-          ...emptyForm,
-          fecha_inicio: defaultDate,
-          fecha_fin: defaultDate,
-          quien: quienOptions[0] || 'Aitor',
-        });
-      }
+      setForm(
+        evento
+          ? {
+              nombre: evento.nombre,
+              descripcion: evento.descripcion || '',
+              fecha_inicio: evento.fecha_inicio,
+              fecha_fin: evento.fecha_fin,
+              hora_inicio: evento.hora_inicio?.slice(0, 5) || '',
+              hora_fin: evento.hora_fin?.slice(0, 5) || '',
+              quien: evento.quien,
+            }
+          : { ...emptyForm, fecha_inicio: defaultDate, fecha_fin: defaultDate }
+      );
       setError('');
       setPickerTarget(null);
     }
-  }, [visible, evento, defaultDate, quienOptions]);
-
-  function getPickerValue(): Date {
-    if (!pickerTarget) return new Date();
-    if (pickerTarget === 'fecha_inicio') {
-      return form.fecha_inicio ? parseDateStr(form.fecha_inicio) : new Date();
-    }
-    if (pickerTarget === 'fecha_fin') {
-      return form.fecha_fin ? parseDateStr(form.fecha_fin) : new Date();
-    }
-    if (pickerTarget === 'hora_inicio') {
-      return form.hora_inicio ? parseTimeStr(form.hora_inicio) : new Date();
-    }
-    if (pickerTarget === 'hora_fin') {
-      return form.hora_fin ? parseTimeStr(form.hora_fin) : new Date();
-    }
-    return new Date();
   }
 
-  function handlePickerChange(_event: DateTimePickerEvent, selectedDate?: Date) {
-    if (_event.type === 'dismissed') {
-      setPickerTarget(null);
-      return;
-    }
-    if (!selectedDate || !pickerTarget) {
-      setPickerTarget(null);
-      return;
-    }
+  const todosSeleccionados =
+    usuarios.length > 0 && usuarios.every((u) => form.quien.includes(u.nombre));
 
-    if (pickerTarget === 'fecha_inicio') {
-      const dateStr = formatDateStr(selectedDate);
-      setForm((f) => {
-        const updated = { ...f, fecha_inicio: dateStr };
-        if (!f.fecha_fin || f.fecha_fin < dateStr) {
-          updated.fecha_fin = dateStr;
-        }
-        return updated;
-      });
-    } else if (pickerTarget === 'fecha_fin') {
-      setForm((f) => ({ ...f, fecha_fin: formatDateStr(selectedDate) }));
-    } else if (pickerTarget === 'hora_inicio') {
-      setForm((f) => ({ ...f, hora_inicio: formatTimeStr(selectedDate) }));
-    } else if (pickerTarget === 'hora_fin') {
-      setForm((f) => ({ ...f, hora_fin: formatTimeStr(selectedDate) }));
-    }
+  function togglePersona(nombre: string) {
+    setForm((f) => ({
+      ...f,
+      quien: f.quien.includes(nombre)
+        ? f.quien.filter((q) => q !== nombre)
+        : // Mantener el orden de la tabla usuarios
+          usuarios.map((u) => u.nombre).filter((n) => n === nombre || f.quien.includes(n)),
+    }));
+  }
 
+  function toggleTodos() {
+    setForm((f) => ({ ...f, quien: todosSeleccionados ? [] : usuarios.map((u) => u.nombre) }));
+  }
+
+  function getPickerValue(): Date {
+    const valor = pickerTarget ? form[pickerTarget] : '';
+    if (!valor) return new Date();
+    return pickerTarget === 'fecha_inicio' || pickerTarget === 'fecha_fin'
+      ? parseDateStr(valor)
+      : parseTimeStr(valor);
+  }
+
+  function handlePickerChange(event: DateTimePickerEvent, selectedDate?: Date) {
+    const target = pickerTarget;
     setPickerTarget(null);
+    if (event.type === 'dismissed' || !selectedDate || !target) return;
+
+    if (target === 'fecha_inicio') {
+      const dateStr = fechaISO(selectedDate);
+      setForm((f) => ({
+        ...f,
+        fecha_inicio: dateStr,
+        fecha_fin: !f.fecha_fin || f.fecha_fin < dateStr ? dateStr : f.fecha_fin,
+      }));
+    } else if (target === 'fecha_fin') {
+      setForm((f) => ({ ...f, fecha_fin: fechaISO(selectedDate) }));
+    } else {
+      setForm((f) => ({ ...f, [target]: formatTimeStr(selectedDate) }));
+    }
   }
 
   async function handleSave() {
     setError('');
-    if (!form.nombre.trim()) {
-      setError('El nombre es obligatorio');
-      return;
-    }
-    if (!form.fecha_inicio) {
-      setError('La fecha de inicio es obligatoria');
-      return;
-    }
-    if (!form.fecha_fin) {
-      setError('La fecha de fin es obligatoria');
-      return;
-    }
+    if (!form.nombre.trim()) return setError('El nombre es obligatorio');
+    if (!form.fecha_inicio || !form.fecha_fin) return setError('Las fechas son obligatorias');
     if (form.fecha_fin < form.fecha_inicio) {
-      setError('La fecha fin no puede ser anterior a la fecha inicio');
-      return;
+      return setError('La fecha fin no puede ser anterior a la fecha inicio');
     }
+    if (
+      form.fecha_inicio === form.fecha_fin &&
+      form.hora_inicio &&
+      form.hora_fin &&
+      form.hora_fin < form.hora_inicio
+    ) {
+      return setError('La hora fin no puede ser anterior a la hora inicio');
+    }
+    if (form.quien.length === 0) return setError('Elige al menos una persona');
+
     setSaving(true);
     try {
       await onSave({
@@ -194,7 +178,7 @@ export function EventModal({
     }
   }
 
-  async function handleDelete() {
+  function handleDelete() {
     if (!onDelete) return;
     Alert.alert('Borrar evento', '¿Seguro que quieres borrar este evento?', [
       { text: 'Cancelar', style: 'cancel' },
@@ -217,182 +201,142 @@ export function EventModal({
   }
 
   const isDatePicker = pickerTarget === 'fecha_inicio' || pickerTarget === 'fecha_fin';
-  const isTimePicker = pickerTarget === 'hora_inicio' || pickerTarget === 'hora_fin';
+
+  function campoPicker(target: PickerTarget, label: string) {
+    const valor = form[target];
+    const esFecha = target === 'fecha_inicio' || target === 'fecha_fin';
+    const Icono = esFecha ? Calendar : Clock;
+    return (
+      <View style={[styles.formGroup, { flex: 1 }]}>
+        <Text style={styles.label}>{label}</Text>
+        <TouchableOpacity
+          style={styles.pickerField}
+          onPress={() => setPickerTarget(target)}
+          activeOpacity={0.7}
+        >
+          <Icono size={16} color={colors.textSecondary} strokeWidth={2} />
+          <Text style={[styles.pickerFieldText, !valor && { color: colors.textMuted }]}>
+            {esFecha ? formatDateDisplay(valor) : valor || 'Sin hora'}
+          </Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
 
   return (
-    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
-      <View style={styles.overlay}>
-        <View style={styles.sheet}>
-          <View style={styles.modalHeader}>
-            <Text style={styles.modalTitle}>
-              {evento ? 'Editar evento' : 'Nuevo evento'}
-            </Text>
-            <TouchableOpacity onPress={onClose} style={styles.closeBtn} activeOpacity={0.7}>
-              <X size={20} color={colors.text} strokeWidth={2} />
-            </TouchableOpacity>
-          </View>
+    <HojaModal
+      visible={visible}
+      titulo={evento ? 'Editar evento' : 'Nuevo evento'}
+      onClose={onClose}
+      pie={
+        <>
+          {evento && onDelete ? (
+            <Button
+              title="Borrar"
+              onPress={handleDelete}
+              variant="danger"
+              loading={deleting}
+              style={{ flex: 1 }}
+            />
+          ) : (
+            <Button title="Cancelar" onPress={onClose} variant="ghost" style={{ flex: 1 }} />
+          )}
+          <Button
+            title={evento ? 'Guardar' : 'Crear'}
+            onPress={handleSave}
+            loading={saving}
+            style={{ flex: 1 }}
+          />
+        </>
+      }
+    >
+      <View style={styles.formGroup}>
+        <Text style={styles.label}>Nombre *</Text>
+        <TextInput
+          style={styles.input}
+          value={form.nombre}
+          onChangeText={(v) => setForm((f) => ({ ...f, nombre: v }))}
+          placeholder="Nombre del evento"
+          placeholderTextColor={colors.textMuted}
+          autoCapitalize="sentences"
+        />
+      </View>
 
-          <ScrollView
-            showsVerticalScrollIndicator={false}
-            keyboardShouldPersistTaps="handled"
-            contentContainerStyle={styles.scrollContent}
-          >
-            <View style={styles.formGroup}>
-              <Text style={styles.label}>Nombre *</Text>
-              <TextInput
-                style={styles.input}
-                value={form.nombre}
-                onChangeText={(v) => setForm((f) => ({ ...f, nombre: v }))}
-                placeholder="Nombre del evento"
-                placeholderTextColor={colors.textMuted}
-              />
-            </View>
-
-            <View style={styles.formGroup}>
-              <Text style={styles.label}>Descripción</Text>
-              <TextInput
-                style={[styles.input, styles.textArea]}
-                value={form.descripcion}
-                onChangeText={(v) => setForm((f) => ({ ...f, descripcion: v }))}
-                placeholder="Descripción (opcional)"
-                placeholderTextColor={colors.textMuted}
-                multiline
-                numberOfLines={3}
-                textAlignVertical="top"
-              />
-            </View>
-
-            <View style={styles.row}>
-              <View style={[styles.formGroup, { flex: 1 }]}>
-                <Text style={styles.label}>Fecha inicio *</Text>
-                <TouchableOpacity
-                  style={styles.pickerField}
-                  onPress={() => setPickerTarget('fecha_inicio')}
-                  activeOpacity={0.7}
-                >
-                  <Calendar size={16} color={colors.textSecondary} strokeWidth={2} />
-                  <Text style={styles.pickerFieldText}>
-                    {formatDateDisplay(form.fecha_inicio)}
-                  </Text>
-                </TouchableOpacity>
-              </View>
-              <View style={{ width: spacing.sm }} />
-              <View style={[styles.formGroup, { flex: 1 }]}>
-                <Text style={styles.label}>Fecha fin *</Text>
-                <TouchableOpacity
-                  style={styles.pickerField}
-                  onPress={() => setPickerTarget('fecha_fin')}
-                  activeOpacity={0.7}
-                >
-                  <Calendar size={16} color={colors.textSecondary} strokeWidth={2} />
-                  <Text style={styles.pickerFieldText}>
-                    {formatDateDisplay(form.fecha_fin)}
-                  </Text>
-                </TouchableOpacity>
-              </View>
-            </View>
-
-            <View style={styles.row}>
-              <View style={[styles.formGroup, { flex: 1 }]}>
-                <Text style={styles.label}>Hora inicio</Text>
-                <TouchableOpacity
-                  style={styles.pickerField}
-                  onPress={() => setPickerTarget('hora_inicio')}
-                  activeOpacity={0.7}
-                >
-                  <Clock size={16} color={colors.textSecondary} strokeWidth={2} />
-                  <Text style={styles.pickerFieldText}>
-                    {formatTimeDisplay(form.hora_inicio)}
-                  </Text>
-                </TouchableOpacity>
-              </View>
-              <View style={{ width: spacing.sm }} />
-              <View style={[styles.formGroup, { flex: 1 }]}>
-                <Text style={styles.label}>Hora fin</Text>
-                <TouchableOpacity
-                  style={styles.pickerField}
-                  onPress={() => setPickerTarget('hora_fin')}
-                  activeOpacity={0.7}
-                >
-                  <Clock size={16} color={colors.textSecondary} strokeWidth={2} />
-                  <Text style={styles.pickerFieldText}>
-                    {formatTimeDisplay(form.hora_fin)}
-                  </Text>
-                </TouchableOpacity>
-              </View>
-            </View>
-
-            {(form.hora_inicio || form.hora_fin) && (
-              <TouchableOpacity
-                style={styles.clearTimeBtn}
-                onPress={() => setForm((f) => ({ ...f, hora_inicio: '', hora_fin: '' }))}
-                activeOpacity={0.7}
+      <View style={styles.formGroup}>
+        <Text style={styles.label}>Quién *</Text>
+        <View style={styles.quienRow}>
+          {usuarios.length > 1 && (
+            <TouchableOpacity
+              style={[
+                styles.quienBtn,
+                todosSeleccionados && { backgroundColor: colors.text, borderColor: colors.text },
+              ]}
+              onPress={toggleTodos}
+              activeOpacity={0.8}
+            >
+              <Text
+                style={[styles.quienBtnText, { color: todosSeleccionados ? '#fff' : colors.text }]}
               >
-                <Text style={styles.clearTimeText}>Borrar horas</Text>
+                Todos
+              </Text>
+            </TouchableOpacity>
+          )}
+          {usuarios.map(({ nombre }) => {
+            const selected = form.quien.includes(nombre);
+            const ac = usuarioColors[nombre] || colors.textSecondary;
+            return (
+              <TouchableOpacity
+                key={nombre}
+                style={[styles.quienBtn, selected && { backgroundColor: ac, borderColor: ac }]}
+                onPress={() => togglePersona(nombre)}
+                activeOpacity={0.8}
+              >
+                {selected && <Check size={14} color="#fff" strokeWidth={3} />}
+                <Text style={[styles.quienBtnText, { color: selected ? '#fff' : ac }]}>
+                  {nombre}
+                </Text>
               </TouchableOpacity>
-            )}
-
-            <View style={styles.formGroup}>
-              <Text style={styles.label}>Quién</Text>
-              <View style={styles.quienRow}>
-                {quienOptions.map((q) => {
-                  const selected = form.quien === q;
-                  const ac = usuarioColors[q] || colors.textSecondary;
-                  return (
-                    <TouchableOpacity
-                      key={q}
-                      style={[
-                        styles.quienBtn,
-                        selected && { backgroundColor: ac, borderColor: ac },
-                      ]}
-                      onPress={() => setForm((f) => ({ ...f, quien: q }))}
-                      activeOpacity={0.8}
-                    >
-                      <Text
-                        style={[
-                          styles.quienBtnText,
-                          selected ? { color: '#fff' } : { color: ac },
-                        ]}
-                      >
-                        {q}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-            </View>
-
-            {error ? <Text style={styles.errorText}>{error}</Text> : null}
-
-            <View style={styles.actions}>
-              {evento && onDelete ? (
-                <Button
-                  title="Borrar"
-                  onPress={handleDelete}
-                  variant="danger"
-                  loading={deleting}
-                  style={{ flex: 1 }}
-                />
-              ) : (
-                <Button
-                  title="Cancelar"
-                  onPress={onClose}
-                  variant="ghost"
-                  style={{ flex: 1 }}
-                />
-              )}
-              <Button
-                title={evento ? 'Guardar' : 'Crear'}
-                onPress={handleSave}
-                loading={saving}
-                style={{ flex: 1 }}
-              />
-            </View>
-          </ScrollView>
+            );
+          })}
         </View>
       </View>
 
-      {(isDatePicker || isTimePicker) && (
+      <View style={styles.row}>
+        {campoPicker('fecha_inicio', 'Fecha inicio *')}
+        {campoPicker('fecha_fin', 'Fecha fin *')}
+      </View>
+
+      <View style={styles.row}>
+        {campoPicker('hora_inicio', 'Hora inicio')}
+        {campoPicker('hora_fin', 'Hora fin')}
+      </View>
+
+      {(form.hora_inicio || form.hora_fin) && (
+        <TouchableOpacity
+          style={styles.clearTimeBtn}
+          onPress={() => setForm((f) => ({ ...f, hora_inicio: '', hora_fin: '' }))}
+          activeOpacity={0.7}
+        >
+          <Text style={styles.clearTimeText}>Quitar horas (todo el día)</Text>
+        </TouchableOpacity>
+      )}
+
+      <View style={styles.formGroup}>
+        <Text style={styles.label}>Descripción</Text>
+        <TextInput
+          style={[styles.input, styles.textArea]}
+          value={form.descripcion}
+          onChangeText={(v) => setForm((f) => ({ ...f, descripcion: v }))}
+          placeholder="Descripción (opcional)"
+          placeholderTextColor={colors.textMuted}
+          multiline
+          textAlignVertical="top"
+        />
+      </View>
+
+      {error ? <Text style={styles.errorText}>{error}</Text> : null}
+
+      {pickerTarget && (
         <DateTimePicker
           value={getPickerValue()}
           mode={isDatePicker ? 'date' : 'time'}
@@ -401,43 +345,11 @@ export function EventModal({
           onChange={handlePickerChange}
         />
       )}
-    </Modal>
+    </HojaModal>
   );
 }
 
 const styles = StyleSheet.create({
-  overlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.4)',
-    justifyContent: 'flex-end',
-  },
-  sheet: {
-    backgroundColor: colors.surface,
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    paddingTop: spacing.xl,
-    paddingHorizontal: spacing.xl,
-    maxHeight: '90%',
-  },
-  scrollContent: {
-    paddingBottom: 40,
-  },
-  modalHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: spacing.xl,
-  },
-  modalTitle: {
-    fontFamily: 'Nunito-ExtraBold',
-    fontSize: fontSize.xl,
-    color: colors.text,
-  },
-  closeBtn: {
-    padding: spacing.sm,
-    borderRadius: 8,
-    backgroundColor: colors.background,
-  },
   formGroup: {
     marginBottom: spacing.lg,
   },
@@ -459,11 +371,13 @@ const styles = StyleSheet.create({
     color: colors.text,
   },
   textArea: {
-    height: 80,
+    minHeight: 80,
+    maxHeight: 160,
     paddingTop: spacing.md,
   },
   row: {
     flexDirection: 'row',
+    gap: spacing.sm,
   },
   pickerField: {
     flexDirection: 'row',
@@ -493,15 +407,20 @@ const styles = StyleSheet.create({
   },
   quienRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: spacing.sm,
   },
   quienBtn: {
-    flex: 1,
+    flexGrow: 1,
+    flexDirection: 'row',
+    gap: 4,
     paddingVertical: spacing.sm,
+    paddingHorizontal: spacing.md,
     borderRadius: radius.md,
     borderWidth: 2,
     borderColor: colors.border,
     alignItems: 'center',
+    justifyContent: 'center',
     backgroundColor: colors.background,
   },
   quienBtnText: {
@@ -513,10 +432,5 @@ const styles = StyleSheet.create({
     fontSize: fontSize.sm,
     color: colors.error,
     marginBottom: spacing.md,
-  },
-  actions: {
-    flexDirection: 'row',
-    gap: spacing.md,
-    marginTop: spacing.sm,
   },
 });

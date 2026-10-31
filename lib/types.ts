@@ -1,5 +1,3 @@
-export type Quien = string;
-
 export interface Evento {
   id: string;
   nombre: string;
@@ -8,7 +6,7 @@ export interface Evento {
   fecha_fin: string;
   hora_inicio: string | null;
   hora_fin: string | null;
-  quien: Quien;
+  quien: string[];
   created_at?: string;
   updated_at?: string;
 }
@@ -36,29 +34,12 @@ export interface ItemCompra {
   updated_at?: string;
 }
 
-// Fallback constants — used only if DB lookup fails
-export const QUIEN_OPTIONS: string[] = ['Todos', 'Aitor', 'Aita', 'Ama'];
-
-export const CATEGORIAS_RECETAS = [
-  'Carne',
-  'Pescado',
-  'Verduras',
-  'Legumbres',
-  'Arroz',
-  'Pasta',
-  'Ensaladas',
-  'Sopas',
-  'Huevos',
-  'Postres',
-];
-
-
-export const QUIEN_COLORS: Record<string, string> = {
-  Todos: '#d1d1d1',
-  Aitor: '#2563EB',
-  Aita: '#059669',
-  Ama: '#7C2D3A',
-};
+export interface LogCompra {
+  id: number;
+  item_nombre: string;
+  accion: 'añadido' | 'borrado' | 'marcado' | 'desmarcado';
+  created_at: string;
+}
 
 export const MESES = [
   'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
@@ -66,3 +47,6 @@ export const MESES = [
 ];
 
 export const DIAS_SEMANA_CORTO = ['L', 'M', 'X', 'J', 'V', 'S', 'D'];
+
+// Indexado como Date.getDay(): 0 = domingo
+export const DIAS_SEMANA = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];

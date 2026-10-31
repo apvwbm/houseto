@@ -9,12 +9,11 @@ import {
   Image,
   Linking,
 } from 'react-native';
-import { useState, useEffect, useCallback } from 'react';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useState, useCallback } from 'react';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 
 import { supabase } from '@/lib/supabase';
-import { isRemoteUrl } from '@/lib/storage';
+import { isRemoteUrl, deleteRecetaFoto, deleteRecetaVideo } from '@/lib/storage';
 import { Receta } from '@/lib/types';
 import { colors, fontSize, spacing, radius } from '@/lib/theme';
 import { Button } from '@/components/ui/Button';
@@ -22,9 +21,10 @@ import { Button } from '@/components/ui/Button';
 /* ─────────────────────────────────────
    Helper: renderizar texto con links clicables
    ───────────────────────────────────── */
-const URL_REGEX = /(https?:\/\/[^\s,;)>\]]+)/gi;
+const URL_REGEX = /(https?:\/\/[^\s,;)>\]]+)/i;
 
 function TextoConLinks({ texto, style }: { texto: string; style: object }) {
+  // split con grupo de captura: las posiciones impares son siempre las URLs
   const parts = texto.split(URL_REGEX);
 
   const handleLinkPress = useCallback((url: string) => {
@@ -36,7 +36,7 @@ function TextoConLinks({ texto, style }: { texto: string; style: object }) {
   return (
     <Text style={style}>
       {parts.map((part, idx) =>
-        URL_REGEX.test(part) ? (
+        idx % 2 === 1 ? (
           <Text
             key={idx}
             style={{ color: colors.primary, textDecorationLine: 'underline' }}
@@ -59,19 +59,20 @@ export default function RecetaDetailScreen() {
   const [loading, setLoading] = useState(true);
   const [deleting, setDeleting] = useState(false);
 
-  useEffect(() => {
-    async function fetch() {
-      const { data, error } = await supabase
+  // Al enfocar (también al volver de editar) se recarga
+  useFocusEffect(
+    useCallback(() => {
+      supabase
         .from('recetas')
         .select('*')
         .eq('id', id)
-        .maybeSingle();
-
-      if (!error && data) setReceta(data);
-      setLoading(false);
-    }
-    fetch();
-  }, [id]);
+        .maybeSingle()
+        .then(({ data, error }) => {
+          if (!error) setReceta(data);
+          setLoading(false);
+        });
+    }, [id])
+  );
 
   async function handleDelete() {
     Alert.alert(
@@ -84,7 +85,14 @@ export default function RecetaDetailScreen() {
           style: 'destructive',
           onPress: async () => {
             setDeleting(true);
-            await supabase.from('recetas').delete().eq('id', id);
+            const { error } = await supabase.from('recetas').delete().eq('id', id);
+            if (error) {
+              setDeleting(false);
+              Alert.alert('Error', 'No se pudo borrar la receta.');
+              return;
+            }
+            if (receta?.foto) deleteRecetaFoto(receta.foto);
+            if (receta?.video_valor) deleteRecetaVideo(receta.video_valor);
             router.back();
           },
         },
@@ -94,22 +102,22 @@ export default function RecetaDetailScreen() {
 
   if (loading) {
     return (
-      <SafeAreaView style={styles.safeArea} edges={['top']}>
+      <View style={styles.safeArea}>
         <ActivityIndicator color={colors.primary} size="large" style={{ marginTop: 40 }} />
-      </SafeAreaView>
+      </View>
     );
   }
 
   if (!receta) {
     return (
-      <SafeAreaView style={styles.safeArea} edges={['top']}>
+      <View style={styles.safeArea}>
         <Text style={styles.errorText}>Receta no encontrada</Text>
-      </SafeAreaView>
+      </View>
     );
   }
 
   return (
-    <SafeAreaView style={styles.safeArea} edges={['top']}>
+    <View style={styles.safeArea}>
       <ScrollView style={styles.scroll} showsVerticalScrollIndicator={false}>
         <View style={styles.header}>
           {receta.foto && (
@@ -189,7 +197,7 @@ export default function RecetaDetailScreen() {
 
         <View style={{ height: spacing.xl }} />
       </ScrollView>
-    </SafeAreaView>
+    </View>
   );
 }
 

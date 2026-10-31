@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+    <rect width="100" height="100" fill="#7C2D3A"/>
+    <defs>
+      <clipPath id="interior"><path d="M36.8,64.5 L63.2,64.5 L50,88.5 Z"/></clipPath>
+      <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100">
+        <rect width="100" height="100" fill="#fff"/>
+        <path d="M-40,50 L10,100 M10,50 L-40,100 M-32,50 L18,100 M18,50 L-32,100 M-24,50 L26,100 M26,50 L-24,100 M-16,50 L34,100 M34,50 L-16,100 M-8,50 L42,100 M42,50 L-8,100 M0,50 L50,100 M50,50 L0,100 M8,50 L58,100 M58,50 L8,100 M16,50 L66,100 M66,50 L16,100 M24,50 L74,100 M74,50 L24,100 M32,50 L82,100 M82,50 L32,100 M40,50 L90,100 M90,50 L40,100 M48,50 L98,100 M98,50 L48,100 M56,50 L106,100 M106,50 L56,100 M64,50 L114,100 M114,50 L64,100 M72,50 L122,100 M122,50 L72,100 M80,50 L130,100 M130,50 L80,100 M88,50 L138,100 M138,50 L88,100 M96,50 L146,100 M146,50 L96,100 M104,50 L154,100 M154,50 L104,100 M112,50 L162,100 M162,50 L112,100 M120,50 L170,100 M170,50 L120,100 M128,50 L178,100 M178,50 L128,100 M136,50 L186,100 M186,50 L136,100" stroke="#000" stroke-width="2.1" clip-path="url(#interior)"/>
+        <g fill="#000" stroke="#000" stroke-width="6">
+  <circle cx="50" cy="35" r="19"/>
+  <circle cx="32" cy="47" r="12"/>
+  <circle cx="68" cy="47" r="12"/>
+  <rect x="32" y="40" width="36" height="19"/></g>
+      </mask>
+    </defs>
+    <g transform="translate(50 52) scale(0.78) translate(-50 -52)">
+      <path d="M33,60 L67,60 L50,93 Z" fill="#141010" stroke="#141010" stroke-width="3" stroke-linejoin="round" mask="url(#m)"/>
+      <g fill="#141010">
+  <circle cx="50" cy="35" r="19"/>
+  <circle cx="32" cy="47" r="12"/>
+  <circle cx="68" cy="47" r="12"/>
+  <rect x="32" y="40" width="36" height="19"/></g>
+    </g>
+  </svg>
