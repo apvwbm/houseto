@@ -10,7 +10,7 @@
     "typecheck": "tsc --noEmit",
     "android": "expo run:android",
     "ios": "expo run:ios",
-    "apk": "expo prebuild -p android --no-install && cd android && .\\gradlew.bat assembleRelease --no-daemon -PreactNativeArchitectures=arm64-v8a && copy /Y app\\build\\outputs\\apk\\release\\app-release.apk \"%USERPROFILE%\\Desktop\\houseto.apk\""
+    "apk": "node scripts/apk.mjs"
   },
   "dependencies": {
     "@expo-google-fonts/nunito": "^0.4.2",
@@ -24,6 +24,7 @@
     "expo-router": "~58.0.28",
     "expo-splash-screen": "~58.0.12",
     "expo-status-bar": "~58.0.4",
+    "expo-system-ui": "~58.0.7",
     "lucide-react-native": "^0.544.0",
     "react": "19.3.0",
     "react-dom": "19.3.0",

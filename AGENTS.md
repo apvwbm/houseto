@@ -11,9 +11,11 @@ npm run dev          # Expo dev server (Expo Go or dev build)
 npm run typecheck    # tsc --noEmit
 npm run lint         # expo lint (eslint-config-expo, includes React Compiler rules)
 npm run android      # Build & run a dev build on a USB device/emulator
-npm run apk          # Release APK (arm64) copied to the Desktop (Windows)
+npm run apk          # Release APK (arm64) copied to the Desktop (Windows, scripts/apk.mjs)
 npm run build:web    # expo export --platform web
 ```
+
+Native builds on Windows hit the 260-char path limit (Reanimated C++ + ninja 1.10 from the Android SDK's default CMake 3.22.1). `scripts/apk.mjs` writes `cmake.dir` (CMake 3.31.6, ninja 1.12, long-path aware) to `android/local.properties` after prebuild. Requires `sdkmanager "cmake;3.31.6"` and Windows LongPathsEnabled. `subst`/junctions don't work: Gradle mixes the real and mapped roots.
 
 `android/` and `ios/` are not committed (CNG): they are generated from `app.json` by `expo prebuild`. Native config (icons, splash, permissions) goes in `app.json`, never in those folders. Icon source: `assets/icon.svg`.
 
