@@ -17,7 +17,9 @@ if (!existsSync(cmake)) {
 const run = (cmd, cwd) => execSync(cmd, { cwd, stdio: 'inherit' });
 
 run('npx expo prebuild -p android --no-install');
-writeFileSync('android/local.properties', `cmake.dir=${cmake.replaceAll('\\', '/')}\n`);
+// sdk.dir también: sin ANDROID_HOME Gradle no encuentra el SDK
+const ruta = (p) => p.replaceAll('\\', '/');
+writeFileSync('android/local.properties', `sdk.dir=${ruta(sdk)}\ncmake.dir=${ruta(cmake)}\n`);
 run('.\\gradlew.bat assembleRelease --no-daemon -PreactNativeArchitectures=arm64-v8a', 'android');
 
 const destino = join(homedir(), 'Desktop', 'houseto.apk');

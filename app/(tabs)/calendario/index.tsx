@@ -7,7 +7,7 @@ import {
   ActivityIndicator,
   Alert,
 } from 'react-native';
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Plus } from 'lucide-react-native';
 import { supabase } from '@/lib/supabase';
@@ -29,7 +29,12 @@ export default function CalendarioScreen() {
   const [modalVisible, setModalVisible] = useState(false);
   const [editingEvento, setEditingEvento] = useState<Evento | null>(null);
 
+  // Mes de la última petición: al pasar meses rápido, una respuesta lenta no pisa a la nueva
+  const mesPedidoRef = useRef('');
+
   const fetchEventos = useCallback(() => {
+    const mes = `${year}-${month}`;
+    mesPedidoRef.current = mes;
     const firstDay = fechaISO(new Date(year, month, 1));
     const lastDay = fechaISO(new Date(year, month + 1, 0));
 
@@ -41,6 +46,7 @@ export default function CalendarioScreen() {
       .gte('fecha_fin', firstDay)
       .order('hora_inicio', { ascending: true, nullsFirst: true })
       .then(({ data, error }) => {
+        if (mesPedidoRef.current !== mes) return;
         if (!error && data) setEventos(data);
         setLoading(false);
       });

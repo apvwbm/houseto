@@ -12,7 +12,7 @@ import {
 import React, { useState, useEffect, useCallback, useRef, useMemo, memo } from 'react';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import { Plus, Check, Trash2, X, GripVertical, Pencil, ArrowDownAZ, Search, ListOrdered, RotateCcw, History } from 'lucide-react-native';
+import { Plus, Check, X, GripVertical, Pencil, ArrowDownAZ, Search, ListOrdered, RotateCcw, History } from 'lucide-react-native';
 import DragList, { DragListRenderItemInfo } from 'react-native-draglist';
 import { supabase } from '@/lib/supabase';
 import { ItemCompra } from '@/lib/types';
@@ -34,9 +34,14 @@ async function searchCheckedItems(query: string): Promise<ItemCompra[]> {
     .select('*')
     .eq('comprado', true)
     .ilike('nombre', `%${q}%`)
-    .order('orden', { ascending: true });
+    .order('updated_at', { ascending: false });
   if (error || !data) return [];
-  return data;
+  // Sin borrar, un producto comprado varias veces deja filas repetidas: se muestra solo la última
+  const porNombre = new Map<string, ItemCompra>();
+  for (const item of data) {
+    if (!porNombre.has(normalizar(item.nombre))) porNombre.set(normalizar(item.nombre), item);
+  }
+  return [...porNombre.values()];
 }
 
 interface ItemFormData {
@@ -51,7 +56,7 @@ const emptyForm: ItemFormData = {
 
 /* ─────────────────────────────────────
    Helper: ordenar items por orden ascendente.
-   Los huecos en `orden` (tras marcar o borrar) no importan: solo cuenta el orden relativo,
+   Los huecos en `orden` (tras marcar) no importan: solo cuenta el orden relativo,
    así no hay que reescribir toda la lista en la BD cada vez.
    ───────────────────────────────────── */
 function sortByOrden(arr: ItemCompra[]): ItemCompra[] {
@@ -98,7 +103,6 @@ interface CompraItemProps {
   onDragEnd: () => void;
   onToggle: (id: string, comprado: boolean) => void;
   onEdit: (item: ItemCompra) => void;
-  onDelete: (item: ItemCompra) => void;
 }
 
 const CompraItem = memo(function CompraItem({
@@ -110,7 +114,6 @@ const CompraItem = memo(function CompraItem({
   onDragEnd,
   onToggle,
   onEdit,
-  onDelete,
 }: CompraItemProps) {
   const showChecked = item.comprado || isFadingOut;
   return (
@@ -160,15 +163,6 @@ const CompraItem = memo(function CompraItem({
         activeOpacity={0.7}
       >
         <Pencil size={15} color={colors.textSecondary} strokeWidth={2} />
-      </TouchableOpacity>
-
-      {/* Delete */}
-      <TouchableOpacity
-        onPress={() => onDelete(item)}
-        style={styles.actionBtn}
-        activeOpacity={0.7}
-      >
-        <Trash2 size={16} color={colors.error} strokeWidth={2} />
       </TouchableOpacity>
     </View>
   );
@@ -397,12 +391,20 @@ export default function CompraScreen() {
       return;
     }
 
-    // Nuevo item: va al final de la lista
-    const { data, error: insertErr } = await supabase
-      .from('lista_compra')
-      .insert({ nombre, cantidad, comprado: false, orden: siguienteOrden(items) })
-      .select()
-      .single();
+    // Nuevo item: va al final de la lista. Si ya se compró antes, se reutiliza esa fila
+    // (desmarcándola) en vez de crear otra, porque los items ya no se borran
+    const fila = { nombre, cantidad, comprado: false, orden: siguienteOrden(items) };
+    const yaComprado = (await searchCheckedItems(nombre)).find(
+      (i) => normalizar(i.nombre) === normalizar(nombre)
+    );
+    const { data, error: insertErr } = yaComprado
+      ? await supabase
+          .from('lista_compra')
+          .update({ ...fila, updated_at: new Date().toISOString() })
+          .eq('id', yaComprado.id)
+          .select()
+          .single()
+      : await supabase.from('lista_compra').insert(fila).select().single();
     setSaving(false);
 
     if (insertErr || !data) {
@@ -412,6 +414,7 @@ export default function CompraScreen() {
 
     // El formulario se queda abierto para añadir varios seguidos
     setItems((prev) => [...prev, data]);
+    setSearchCheckedResults((prev) => prev.filter((i) => i.id !== data.id));
     setAnadidos((prev) => [...prev, nombre]);
     setForm(emptyForm);
     nombreInputRef.current?.focus();
@@ -423,7 +426,7 @@ export default function CompraScreen() {
   // Timers del fade por item, para poder cancelarlos al deshacer
   const fadeTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
 
-  /* ── Snackbar de deshacer (marcar o borrar) ── */
+  /* ── Snackbar de deshacer (al marcar) ── */
   const [snackbar, setSnackbar] = useState<{ texto: string; deshacer: () => void } | null>(null);
   // Timer de auto-cierre del snackbar (4 segundos)
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -542,38 +545,6 @@ export default function CompraScreen() {
     }
   }
 
-  /* ── Borrar (optimista, con deshacer en lugar de confirmación) ── */
-  function deleteItem(item: ItemCompra) {
-    setItems((prev) => prev.filter((i) => i.id !== item.id));
-    setSearchCheckedResults((prev) => prev.filter((i) => i.id !== item.id));
-
-    muteRealtime();
-    supabase
-      .from('lista_compra')
-      .delete()
-      .eq('id', item.id)
-      .then(({ error: err }) => {
-        if (err) fetchItems();
-      });
-
-    mostrarSnackbar(`«${item.nombre}» borrado`, () => {
-      // Se vuelve a insertar con el mismo id y orden
-      if (item.comprado) setSearchCheckedResults((prev) => [...prev, item]);
-      else setItems((prev) => sortByOrden([...prev, item]));
-      muteRealtime();
-      supabase
-        .from('lista_compra')
-        .insert({
-          id: item.id,
-          nombre: item.nombre,
-          cantidad: item.cantidad,
-          comprado: item.comprado,
-          orden: item.orden,
-        })
-        .then(() => {});
-    });
-  }
-
   /* ── Dragging allowed only when not filtering/sorting alphabetically ── */
   const dragEnabled = !ordenAlfabetico && !busqueda.trim();
 
@@ -619,7 +590,6 @@ export default function CompraScreen() {
         onDragEnd={onDragEnd}
         onToggle={toggleComprado}
         onEdit={openEditForm}
-        onDelete={deleteItem}
       />
     );
   }
@@ -640,7 +610,6 @@ export default function CompraScreen() {
         onDragEnd={noop}
         onToggle={toggleComprado}
         onEdit={openEditForm}
-        onDelete={deleteItem}
       />
     );
   }
@@ -813,7 +782,7 @@ export default function CompraScreen() {
         </View>
       </HojaModal>
 
-      {/* Snackbar de deshacer (aparece al marcar o borrar un item) */}
+      {/* Snackbar de deshacer (aparece al marcar un item) */}
       {snackbar && (
         <Animated.View
           style={[
