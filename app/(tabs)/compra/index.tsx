@@ -8,6 +8,7 @@ import {
   FlatList,
   RefreshControl,
   Animated,
+  Alert,
 } from 'react-native';
 import React, { useState, useEffect, useCallback, useRef, useMemo, memo } from 'react';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -348,6 +349,31 @@ export default function CompraScreen() {
     setShowForm(false);
     setError('');
     setEditingItem(null);
+  }
+
+  function handleDelete() {
+    const item = editingItem;
+    if (!item) return;
+    Alert.alert('Borrar item', `¿Borrar «${item.nombre}» de la lista?`, [
+      { text: 'Cancelar', style: 'cancel' },
+      {
+        text: 'Borrar',
+        style: 'destructive',
+        onPress: async () => {
+          setSaving(true);
+          muteRealtime();
+          const { error: err } = await supabase.from('lista_compra').delete().eq('id', item.id);
+          setSaving(false);
+          if (err) {
+            setError('Error al borrar');
+            return;
+          }
+          setItems((prev) => prev.filter((i) => i.id !== item.id));
+          setSearchCheckedResults((prev) => prev.filter((i) => i.id !== item.id));
+          closeForm();
+        },
+      },
+    ]);
   }
 
   async function handleSubmit() {
@@ -724,12 +750,16 @@ export default function CompraScreen() {
         onClose={closeForm}
         pie={
           <>
-            <Button
-              title={editingItem || anadidos.length === 0 ? 'Cancelar' : 'Listo'}
-              onPress={closeForm}
-              variant="ghost"
-              style={{ flex: 1 }}
-            />
+            {editingItem ? (
+              <Button title="Borrar" onPress={handleDelete} variant="danger" style={{ flex: 1 }} />
+            ) : (
+              <Button
+                title={anadidos.length === 0 ? 'Cancelar' : 'Listo'}
+                onPress={closeForm}
+                variant="ghost"
+                style={{ flex: 1 }}
+              />
+            )}
             <Button
               title={editingItem ? 'Guardar' : 'Añadir'}
               onPress={handleSubmit}
